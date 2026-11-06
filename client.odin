@@ -1,0 +1,356 @@
+package google
+
+import strict_json "../json"
+import ascii "../ascii"
+
+import http "../http"
+import network_client "../client"
+import "base:runtime"
+import "core:crypto"
+import "core:encoding/json"
+import "core:fmt"
+import "core:mem"
+import "core:os"
+import "core:slice"
+import "core:strings"
+
+TOKEN_URL :: "https://oauth2.googleapis.com/token"
+SHEETS_SCOPE :: "https://www.googleapis.com/auth/spreadsheets"
+
+Error_Kind :: enum {
+	None,
+	Invalid_Config,
+	Invalid_Credentials,
+	Invalid_Private_Key,
+	Invalid_Time,
+	Invalid_Range,
+	Invalid_Request,
+	Invalid_Response,
+	Allocation_Failed,
+	Signing_Failed,
+	Read_Failed,
+	HTTP_Failed,
+	Unauthorized,
+	Forbidden,
+	Rate_Limited,
+	API_Failed,
+}
+
+Error :: struct {
+	kind:   Error_Kind,
+	status: int,
+	http:   network_client.HTTP_Error,
+	io:     os.Error,
+}
+
+// The callback owns its response exactly as network_client.execute does. It is useful
+// for offline tests; production defaults to the native HTTP/TLS implementation.
+HTTP_Execute :: proc(
+	request: http.Request,
+	config: network_client.Config,
+	allocator: mem.Allocator,
+) -> (
+	network_client.Response,
+	network_client.HTTP_Error,
+)
+
+Client :: struct {
+	credentials:     ^Credentials,
+	http_config:     network_client.Config,
+	execute:         HTTP_Execute,
+	// Owned cache. Serialize client use and clear it before changing credentials.
+	// This allocator must outlive the client; nil selects the process heap.
+	cache_allocator: mem.Allocator,
+	access_token:    string,
+	expires_at:      i64,
+	token_allocator: mem.Allocator,
+}
+
+client_clear :: proc(client: ^Client) {
+	if client == nil {
+		return
+	}
+
+	client_token_clear(client)
+	client^ = {}
+}
+
+client_token_clear :: proc(client: ^Client) {
+	if client.token_allocator.procedure != nil {
+		crypto.zero_explicit(
+			raw_data(client.access_token),
+			len(client.access_token),
+		)
+		delete(client.access_token, client.token_allocator)
+	}
+
+	client.access_token = ""
+	client.expires_at = 0
+	client.token_allocator = {}
+}
+
+// Returns a borrowed cached bearer token. A refresh failure never exposes an
+// expired token. Client errors contain kinds/statuses, never server bodies.
+access_token :: proc(client: ^Client, now: i64) -> (string, Error) {
+	if client == nil || client.credentials == nil {
+		return "", {kind = .Invalid_Config}
+	}
+
+	if now < 0 || now > max(i64) - 86400 {
+		return "", {kind = .Invalid_Time}
+	}
+
+	if client.access_token != "" && now < client.expires_at - 60 {
+		return client.access_token, {}
+	}
+
+	body, body_error := access_token_body(client.credentials, now)
+	if body_error.kind != .None {return "", body_error}
+	defer {
+		crypto.zero_explicit(raw_data(body), len(body)); delete(body)
+	}
+	response, he := client_http(
+		client,
+		{
+			method = .POST,
+			url = TOKEN_URL,
+			headers = []http.Header {
+				{
+					"Content-Type",
+					"application/x-www-form-urlencoded",
+				},
+			},
+			body = transmute([]u8)body,
+		},
+	)
+	if he.kind != .None {
+		return "", {kind = .HTTP_Failed, http = he}
+	}
+
+	defer {
+		crypto.zero_explicit(
+			raw_data(response.body),
+			len(response.body),
+		); network_client.response_destroy(&response)
+	}
+	if response.status != 200 {
+		return "", status_error(response.status)
+	}
+
+	return access_token_store(client, now, response.body)
+}
+
+access_token_body :: proc(credentials: ^Credentials, now: i64) -> (string, Error) {
+	body: string
+	#partial switch credentials.kind {
+	case .Service_Account:
+		assertion, ae := service_assertion(credentials, now)
+		if ae.kind != .None {
+			return "", ae
+		}
+
+		defer {
+			crypto.zero_explicit(raw_data(assertion), len(assertion))
+			delete(assertion)
+		}
+		escaped := url_component(assertion)
+		defer {
+			crypto.zero_explicit(raw_data(escaped), len(escaped))
+			delete(escaped)
+		}
+		body = fmt.aprintf(
+			"grant_type=urn%%3Aietf%%3Aparams%%3Aoauth%%3Agrant-type%%3Ajwt-bearer&assertion=%s",
+			escaped,
+		)
+	case .Refresh_Token:
+		if credentials.client_id == "" ||
+		   credentials.client_secret == "" ||
+		   credentials.refresh_token == "" {
+			return "", {kind = .Invalid_Credentials}
+		}
+
+		id, secret, refresh :=
+			url_component(credentials.client_id),
+			url_component(credentials.client_secret),
+			url_component(credentials.refresh_token)
+		defer {
+			delete(id)
+			crypto.zero_explicit(raw_data(secret), len(secret))
+			delete(secret)
+			crypto.zero_explicit(raw_data(refresh), len(refresh))
+			delete(refresh)
+		}
+		body = fmt.aprintf(
+			"grant_type=refresh_token&client_id=%s&client_secret=%s&refresh_token=%s",
+			id,
+			secret,
+			refresh,
+		)
+	case:
+		return "", {kind = .Invalid_Credentials}
+	}
+	return body, {}
+}
+
+access_token_store :: proc(client: ^Client, now: i64, data: []u8) -> (string, Error) {
+	if len(data) > 65536 {
+		return "", {kind = .Invalid_Response}
+	}
+
+	value, je := decode_json(data)
+	if je != .None {
+		return "", {kind = .Invalid_Response}
+	}
+
+	defer json.destroy_value(value)
+	object, object_ok := value.(json.Object)
+	if !object_ok {
+		return "", {kind = .Invalid_Response}
+	}
+
+	token, token_ok := object["access_token"].(json.String)
+	defer if token_ok {
+		crypto.zero_explicit(raw_data(token), len(token))
+	}
+
+	token_type, type_ok := object["token_type"].(json.String)
+	lifetime, lifetime_ok := object["expires_in"].(json.Integer)
+	if !token_ok ||
+	   !bearer_valid(token) ||
+	   !type_ok ||
+	   !strings.equal_fold(token_type, "Bearer") ||
+	   !lifetime_ok ||
+	   lifetime <= 0 ||
+	   lifetime > 86400 {
+		return "", {kind = .Invalid_Response}
+	}
+
+	allocator := client.cache_allocator
+	if allocator.procedure == nil {
+		allocator = runtime.heap_allocator()
+	}
+
+	owned, allocation_error := strings.clone(token, allocator)
+	if allocation_error != nil {
+		return "", {kind = .Allocation_Failed}
+	}
+
+	client_token_clear(client)
+	client.access_token, client.expires_at, client.token_allocator =
+		owned, now + lifetime, allocator
+	return client.access_token, {}
+}
+// Writes are not replayed automatically, including on 401. After an ambiguous
+// response the handler must reconcile its effect before deciding to retry.
+authenticated_request :: proc(
+	client: ^Client,
+	request: http.Request,
+	now: i64,
+) -> (
+	network_client.Response,
+	Error,
+) {
+	token, ae := access_token(client, now)
+	if ae.kind != .None {
+		return {}, ae
+	}
+
+	authorization := fmt.aprintf("Bearer %s", token)
+	defer {
+		crypto.zero_explicit(
+			raw_data(authorization),
+			len(authorization),
+		); delete(authorization)
+	}
+
+	headers := make([]http.Header, len(request.headers) + 1)
+	defer delete(headers)
+
+	copy(headers, request.headers)
+	headers[len(request.headers)] = {"Authorization", authorization}
+
+	authenticated := request
+	authenticated.headers = headers
+
+	response, he := client_http(client, authenticated)
+	if he.kind != .None {
+		return {}, {kind = .HTTP_Failed, http = he}
+	}
+
+	if response.status < 200 || response.status >= 300 {
+		err := status_error(response.status)
+		if response.status == 401 {
+			client_token_clear(client)
+		}
+
+		network_client.response_destroy(&response)
+		return {}, err
+	}
+
+	return response, {}
+}
+
+client_http :: proc(
+	client: ^Client,
+	request: http.Request,
+) -> (
+	network_client.Response,
+	network_client.HTTP_Error,
+) {
+	config := client.http_config
+	// Never forward credentials or bearer tokens through a redirect.
+	config.max_redirects, config.allow_http = 0, false
+	if client.execute != nil {
+		return client.execute(request, config, context.allocator)
+	}
+
+	return network_client.execute(request, config)
+}
+status_error :: proc(status: int) -> Error {
+	kind: Error_Kind = .API_Failed
+	switch status {case 401:
+		kind = .Unauthorized; case 403:
+		kind = .Forbidden; case 429:
+		kind = .Rate_Limited
+	}
+	return {kind = kind, status = status}
+}
+bearer_valid :: proc(token: string) -> bool {
+	if len(token) == 0 || len(token) > 8192 {
+		return false
+	}
+
+	for c in token {
+		if c < 33 || c > 126 {
+			return false
+		}
+	}
+	return true
+}
+
+// RFC3986 component encoding works for URL path/query components and form
+// values. Space is encoded as %20 and '+' never acquires form-space semantics.
+url_component :: proc(text: string) -> string {
+	buffer := make([]u8, len(text) * 3)
+	defer {
+		crypto.zero_explicit(raw_data(buffer), len(buffer))
+		delete(buffer)
+	}
+
+	hex := "0123456789ABCDEF"
+	at := 0
+	for c in transmute([]u8)text {
+		if ascii.is_alphanumeric(c) ||
+		   slice.contains([]u8{'-', '_', '.', '~'}, c) {
+			buffer[at] = c; at += 1
+		} else {
+			buffer[at], buffer[at + 1], buffer[at + 2] =
+				'%', hex[c >> 4], hex[c & 15]; at += 3
+		}
+	}
+
+	return strings.clone(cast(string)buffer[:at])
+}
+
+// Preserve the integration API while sharing strict JSON decoding with repositories.
+decode_json :: strict_json.decode
