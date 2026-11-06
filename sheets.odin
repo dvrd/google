@@ -3,7 +3,7 @@ package google
 import ascii "../ascii"
 
 import http "../http"
-import network_client "../client"
+import network_client "../surf"
 import "core:encoding/json"
 import "core:fmt"
 import "core:mem"

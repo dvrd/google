@@ -1,10 +1,9 @@
 package google
 
-import strict_json "../json"
 import ascii "../ascii"
 
 import http "../http"
-import network_client "../client"
+import network_client "../surf"
 import "base:runtime"
 import "core:crypto"
 import "core:encoding/json"
@@ -351,6 +350,3 @@ url_component :: proc(text: string) -> string {
 
 	return strings.clone(cast(string)buffer[:at])
 }
-
-// Preserve the integration API while sharing strict JSON decoding with repositories.
-decode_json :: strict_json.decode
