@@ -2,10 +2,9 @@ package google
 
 import files "../files"
 
-import "core:bytes"
 import "core:crypto"
 import "core:crypto/rsa"
-import "core:encoding/asn1"
+import "core:crypto/x509"
 import "core:encoding/base64"
 import "core:encoding/json"
 import "core:encoding/pem"
@@ -285,12 +284,13 @@ credential_text_valid :: proc(text: string) -> bool {
 }
 
 // Google exports two-prime RSA in an unencrypted PKCS#8 PRIVATE KEY PEM.
-// ASN.1 and the RSA implementation validate the structure and CRT key before
-// signing. No new RSA arithmetic is implemented here.
+// Strict DER import and the native operational key self-test live in core.
+// This wrapper owns PEM cleanup and Google's existing modulus-size policy.
 service_key_decode :: proc(
 	key: ^rsa.Private_Key,
 	encoded: string,
 ) -> Error {
+	if key == nil || len(encoded) == 0 || len(encoded) > 65536 {return {kind=.Invalid_Private_Key}}
 	block, rest, pe := pem.decode(transmute([]u8)encoded)
 	if pe != nil || block == nil {
 		return {kind = .Invalid_Private_Key}
@@ -302,90 +302,29 @@ service_key_decode :: proc(
 		return {kind = .Invalid_Private_Key}
 	}
 
-	outer := asn1.Cursor {
-		data = block.data[:],
-	}
-	info, ie := asn1.read_sequence(&outer)
-	if ie != .None || asn1.done(&outer) != .None {
-		return {kind = .Invalid_Private_Key}
-	}
-
-	version, ve := asn1.read_i64(&info)
-	if ve != .None || version != 0 {
-		return {kind = .Invalid_Private_Key}
-	}
-
-	algorithm, ae := asn1.read_sequence(&info)
-	if ae != .None {
-		return {kind = .Invalid_Private_Key}
-	}
-
-	oid, oerr := asn1.read_oid(&algorithm)
-	rsa_oid := []u8{0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 1}
-	if oerr != .None || !bytes.equal(oid, rsa_oid) {
-		return {kind = .Invalid_Private_Key}
-	}
-
-	if !asn1.is_empty(&algorithm) &&
-	   asn1.read_null(&algorithm) != .None {
-		return {kind = .Invalid_Private_Key}
-	}
-
-	if asn1.done(&algorithm) != .None {
-		return {kind = .Invalid_Private_Key}
-	}
-
-	der, de := asn1.read_octet_string(&info)
-	if de != .None || asn1.done(&info) != .None {
-		return {kind = .Invalid_Private_Key}
-	}
-
-	return service_rsa_decode(key, der)
+	return service_key_import_checked(key,block.data[:],x509.parse_pkcs8_rsa)
 }
 
-service_rsa_decode :: proc(key: ^rsa.Private_Key, der: []u8) -> Error {
-	inner := asn1.Cursor {
-		data = der,
-	}
-	sequence, seqerr := asn1.read_sequence(&inner)
-	if seqerr != .None || asn1.done(&inner) != .None {
-		return {kind = .Invalid_Private_Key}
-	}
+// Deprecated: retained for existing vendored callers. New callers can use the
+// core parser directly; Google's modulus-strength policy remains here.
+service_rsa_decode :: proc(key:^rsa.Private_Key,der:[]u8)->Error {
+	return service_key_import_checked(key,der,x509.parse_pkcs1_rsa)
+}
 
-	version, ve := asn1.read_i64(&sequence)
-	if ve != .None || version != 0 {
-		return {kind = .Invalid_Private_Key}
+@(private)
+service_key_import_checked :: proc(key:^rsa.Private_Key,der:[]u8,parse:proc(^rsa.Private_Key,[]u8)->x509.Private_Key_Error)->Error {
+	if key == nil {return {kind=.Invalid_Private_Key}}
+	candidate:rsa.Private_Key
+	defer rsa.private_key_clear(&candidate)
+	if error:=parse(&candidate,der);error.kind != .None {
+		return {kind=.Invalid_Private_Key}
 	}
-
-	parts: [8][]u8
-	for &part in parts {
-		p, e := asn1.read_unsigned_integer_bytes(&sequence)
-		if e != .None || len(p) == 0 {
-			return {kind = .Invalid_Private_Key}
-		}
-
-		part = p
-	}
-	if asn1.done(&sequence) != .None ||
-	   len(parts[0]) < 256 ||
-	   len(parts[0]) > 512 {
-		return {kind = .Invalid_Private_Key}
-	}
-
-	if !rsa.private_key_set_bytes(
-		key,
-		parts[0],
-		parts[1],
-		parts[2],
-		parts[3],
-		parts[4],
-		parts[5],
-		parts[6],
-		parts[7],
-	) {
-		return {kind = .Invalid_Private_Key}
-	}
-
+	// Preserve Google's existing256–512-byte modulus policy independently of
+	// the core importer's broader native RSA range. A rejection leaves key intact.
+	key_size:=rsa.private_key_size(&candidate)
+	if key_size<256 || key_size>512 {return {kind=.Invalid_Private_Key}}
+	rsa.private_key_clear(key)
+	rsa.private_key_set(key,&candidate)
 	return {}
 }
 // Scope changes require a separate/cleared client token cache. Existing Sheets
