@@ -43,19 +43,16 @@ drive_files_list :: proc(
 	Document,
 	Error,
 ) {
-	q, token := url_component(query), url_component(page_token)
-	defer delete(q)
-	defer delete(token)
-	url := fmt.aprintf(
-		"%s?q=%s&pageToken=%s&pageSize=1000&supportsAllDrives=true&" +
-		"includeItemsFromAllDrives=true&fields=nextPageToken," +
-		"files(id,name,mimeType,parents,webViewLink,appProperties,trashed)",
-		DRIVE_FILES_URL,
-		q,
-		token,
-	)
+	url, url_error := drive_list_url(query, page_token)
+	if url_error.kind != .None {return {}, url_error}
 	defer delete(url)
-	return sheets_request(client, {method = .GET, url = url}, now)
+	document, error := sheets_request(client, {method = .GET, url = string(url)}, now)
+	if error.kind != .None {return document, error}
+	if page_error := drive_files_page_validate(&document, page_token); page_error.kind != .None {
+		document_destroy(&document)
+		return {}, page_error
+	}
+	return document, {}
 }
 
 drive_file_get :: proc(

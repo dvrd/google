@@ -264,19 +264,22 @@ authenticated_request :: proc(
 		return {}, ae
 	}
 
-	authorization := fmt.aprintf("Bearer %s", token)
-	defer {
-		crypto.zero_explicit(
-			raw_data(authorization),
-			len(authorization),
-		); delete(authorization)
+	if !bearer_valid(token) {return {}, {kind = .Invalid_Credentials}}
+	if len(request.headers) < 0 || len(request.headers) > http.MAX_HEADERS ||
+	   (len(request.headers) > 0 && raw_data(request.headers) == nil) {
+		return {}, {kind = .Invalid_Request}
 	}
-
-	headers := make([]http.Header, len(request.headers) + 1)
+	authorization, allocation_error := make([]u8, 7+len(token))
+	if allocation_error != nil {return {}, google_allocation_error(.Not_Sent, 0)}
+	defer {crypto.zero_explicit(raw_data(authorization), len(authorization)); delete(authorization)}
+	copy(authorization[:7], "Bearer ")
+	copy(authorization[7:], token)
+	headers, headers_error := make([]http.Header, len(request.headers)+1)
+	if headers_error != nil {return {}, google_allocation_error(.Not_Sent, 0)}
 	defer delete(headers)
 
 	copy(headers, request.headers)
-	headers[len(request.headers)] = {"Authorization", authorization}
+	headers[len(request.headers)] = {"Authorization", string(authorization)}
 
 	authenticated := request
 	authenticated.headers = headers

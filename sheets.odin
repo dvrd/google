@@ -411,7 +411,9 @@ sheets_request :: proc(
 	defer network_client.response_destroy(&response)
 	value, je := decode_json(response.body)
 	if je != .None {
-		return {}, {kind = .Invalid_Response}
+		json.destroy_value(value)
+		if je == .Out_Of_Memory {return {}, google_allocation_error(.Response_Received, response.status)}
+		return {}, {kind = .Invalid_Response, status = response.status}
 	}
 
 	if _, ok := value.(json.Object); !ok {

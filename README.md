@@ -61,3 +61,22 @@ The caller chooses policy; permissions are never broadened automatically.
 preserving the old credential on any failure and erasing temporary secrets.
 Time arguments remain Unix seconds; any domain-specific millisecond conversion
 belongs at the application boundary.
+
+## Drive listing and permission evidence
+
+`drive_files_list` rejects incomplete searches, pages above1000 files,
+continuation tokens above4096 bytes and a repeated current token. Query text is
+bounded to64KiB before encoding; callers retain the responsibility to follow
+successful continuation tokens and validate the file fields their policy needs.
+
+`drive_public_reader_present` performs at most16 permission GETs, checking up to
+100 permissions per page and rejecting malformed/deleted/type/role evidence.
+Permission replies are bounded to64KiB and16 JSON nesting levels before parsing.
+`drive_public_reader_create` performs exactly one JSON POST. A failed or
+ambiguous write is never retried inside the library; workflows persist their own
+intent and reconcile with permission GETs before any later mutation.
+
+New request URL/header allocation failures are typed `.Allocation_Failed` with
+`.Not_Sent`; provider JSON allocation failures clean partial ownership and retain
+`.Response_Received` plus HTTP status. A later pagination request can fail before
+being sent even though preceding GET pages succeeded.
