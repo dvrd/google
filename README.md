@@ -34,3 +34,30 @@ python3 tests/standalone.py --odin /path/to/odin
 ```
 
 The standalone check copies only the documented package closure into a fresh temporary project, compiles and runs a consumer, then runs the fake-provider regression suite from that copy. It requires no Mesa source, credentials, network calls, or live Google project. The tests cover strict credential/token JSON, file limits, malformed keys, token response ownership and Sheets/Drive fixtures. Use address-sanitized runs where supported; a successful semantic check alone is not runtime certification.
+
+## Explicit quota and permission policy
+
+`Client.quota_gate` optionally borrows a caller-owned, stable `Quota_Gate`.
+Initialize it with `quota_gate_init(&gate, cooldown_s)` before sharing it; choose
+1..86400 seconds. There is no process-global default or automatic retry. The
+application owns gate lifetime and chooses its clients. Default `quota_target`
+blocks Sheets admissions during the cooldown; `.All` blocks all Google API
+admissions. The target selects admissions only: quota evidence from any Google operation
+on an opted-in client advances its shared gate. A Drive quota error therefore
+blocks Sheets admissions while further Drive admissions remain allowed with
+the default target; `.All` blocks both. Gate locking does not make the token cache concurrent-safe.
+
+`Error.retry_hint` classifies bounded provider error messages as `.Quota`,
+`.Transient` or `.None`. Malformed, oversized, deeply nested or unallocatable
+error JSON leaves the primary HTTP status/error intact. Transport failures keep
+Surf's exact typed cause and never trigger an internal replay. Applications must
+reconcile an ambiguous mutation before choosing any retry.
+
+`DRIVE_READONLY_SCOPE` and `DRIVE_METADATA_SCOPE` support least-privilege
+credentials. `credentials_set_scope` accepts a known Drive permission with an
+optional Sheets permission, rejecting unknown/duplicate/conflicting entries.
+The caller chooses policy; permissions are never broadened automatically.
+`credentials_service_account_file_scoped` loads and selects a scope atomically,
+preserving the old credential on any failure and erasing temporary secrets.
+Time arguments remain Unix seconds; any domain-specific millisecond conversion
+belongs at the application boundary.

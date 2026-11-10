@@ -12,6 +12,7 @@ import "core:mem"
 import "core:os"
 import "core:slice"
 import "core:strings"
+import "core:time"
 
 TOKEN_URL :: "https://oauth2.googleapis.com/token"
 SHEETS_SCOPE :: "https://www.googleapis.com/auth/spreadsheets"
@@ -36,6 +37,7 @@ Error_Kind :: enum {
 }
 
 Error :: struct {
+	retry_hint: Retry_Hint,
 	kind:   Error_Kind,
 	status: int,
 	http:   network_client.HTTP_Error,
@@ -54,6 +56,10 @@ HTTP_Execute :: proc(
 )
 
 Client :: struct {
+	// Optional shared gate. Its address must remain stable through client use.
+	quota_gate: ^Quota_Gate,
+	// Selects blocked admissions; any Google quota observation advances this gate.
+	quota_target: Quota_Target,
 	credentials:     ^Credentials,
 	http_config:     network_client.Config,
 	execute:         HTTP_Execute,
@@ -249,6 +255,10 @@ authenticated_request :: proc(
 	network_client.Response,
 	Error,
 ) {
+	if error := quota_request_check(client, request.url, now); error.kind != .None {
+		return {}, error
+	}
+	started := time.tick_now()
 	token, ae := access_token(client, now)
 	if ae.kind != .None {
 		return {}, ae
@@ -277,7 +287,7 @@ authenticated_request :: proc(
 	}
 
 	if response.status < 200 || response.status >= 300 {
-		err := status_error(response.status)
+		err := quota_response_error(client, response.status, response.body, now, started)
 		if response.status == 401 {
 			client_token_clear(client)
 		}

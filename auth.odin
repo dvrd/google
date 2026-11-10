@@ -333,7 +333,7 @@ credentials_set_scope :: proc(credentials: ^Credentials, scope: string) -> Error
 	if credentials == nil || credentials.allocator.procedure == nil {
 		return {kind = .Invalid_Credentials}
 	}
-	if scope != SHEETS_SCOPE && scope != DRIVE_SCOPE && scope != SHEETS_SCOPE + " " + DRIVE_SCOPE {
+	if !credentials_scope_valid(scope) {
 		return {kind = .Invalid_Credentials}
 	}
 	owned, allocation_error := strings.clone(scope, credentials.allocator)
