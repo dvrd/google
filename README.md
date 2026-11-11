@@ -13,13 +13,13 @@ Place these sibling packages in a shared collection:
 - `ascii`
 - `websocket` (currently part of Surf's dependency closure)
 
-Use a matching Odin compiler and standard library containing native `core:crypto/tls`, `core:crypto/rsa` and `core:encoding/asn1`. Surf still contains a legacy curl helper; its removal is separate work. Google uses Surf's native `execute` path by default.
+Use a matching Odin compiler and standard library containing native `core:crypto/tls`, `core:crypto/rsa` and `core:encoding/asn1`. Google calls Surf's native `execute` path and does not link libcurl. Redirects stay off, responses stay owned by Surf until Google destroys them, and an unknown write is never replayed. Async client integration is separate.
 
 ```odin
 import google "shared:google"
 ```
 
-`Client.execute` accepts a Surf-compatible callback for offline fixtures or host integration. The callback returns an owned Surf response; Google destroys it after decoding. Returned `Document`, `Values`, and download responses have explicit destroy operations. Serialize use of a client and clear its token cache before changing credentials; this package does not add concurrent cache access.
+`Client.execute` accepts a Surf-compatible callback for offline fixtures or host integration. The callback returns an owned Surf response; Google destroys it after decoding. Returned `Document`, `Values`, and download responses have explicit destroy operations. Serialize use of a client and clear its token cache before changing credentials. See Token concurrency. This package does not add concurrent cache access.
 
 Credential JSON files are limited to 64 KiB before allocation by `files.read_limited`. Failed temporary credential buffers are erased. The JSON decoder uses `core:encoding/json` with single-document, duplicate-key, numeric-range, finite-float and trailing-comma checks. It intentionally does not fall back to permissive JSON5 parsing or application-private helper packages.
 
@@ -33,7 +33,19 @@ odin test tests -thread-count:1 -warnings-as-errors -define:ODIN_TEST_THREADS=1 
 python3 tests/standalone.py --odin /path/to/odin
 ```
 
-The standalone check copies only the documented package closure into a fresh temporary project, compiles and runs a consumer, then runs the fake-provider regression suite from that copy. It requires no Mesa source, credentials, network calls, or live Google project. The tests cover strict credential/token JSON, file limits, malformed keys, token response ownership and Sheets/Drive fixtures. Use address-sanitized runs where supported; a successful semantic check alone is not runtime certification.
+The standalone check copies only the documented package closure into a fresh temporary project, compiles and runs a consumer, then runs the fake-provider regression suite from that copy. It requires no Mesa source, credentials, network calls, or live Google project. The tests cover strict credential/token JSON, file limits, malformed keys, token response ownership, the serialized token contract, and Sheets/Drive fixtures. Use address-sanitized runs where supported; a successful semantic check alone is not runtime certification.
+
+## Token concurrency
+
+Keep serialized ownership of one `Client`. Owned token snapshots and bounded refresh single-flight are deferred.
+
+The caller serializes every operation on that client and passes non-decreasing Unix seconds. `access_token` borrows the cache until the next successful refresh, `client_token_clear`, or an API 401. Do not retain the borrow. A hit returns that same borrow. The freshness limit is `expires_at - 60`: the first call at the limit refreshes once, and a later call at that same time reuses the stored token. A second client has its own cache and refreshes on its own.
+
+The waiter bound is zero. Nothing queues on an in-flight refresh. Cancellation or a failed token response returns an empty string, publishes no bearer, and does not satisfy a later call. The previous cache stays allocated, but it is not borrowed again while `now` remains outside the freshness window. The next serialized call exchanges again. A token-endpoint failure, including 401, does not drop the cache; an API 401 does. Clear the cache before changing credentials. Locking a quota gate does not lock this cache.
+
+A refresh is not attached to a write. The library never replays a write: not on 401, cancellation, transport failure, an unknown write effect, or a transient hint. Reconcile an ambiguous mutation before any caller-chosen retry.
+
+Snapshots would allocate on every call to end a lifetime that already ends at the next invalidating operation. `authenticated_request` copies the bearer before the exchange. Single-flight would add waiter capacity, cancellation, and error fan-out for overlap this contract excludes. A failed exchange is not remembered for the next caller.
 
 ## Explicit quota and permission policy
 

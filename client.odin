@@ -63,8 +63,10 @@ Client :: struct {
 	credentials:     ^Credentials,
 	http_config:     network_client.Config,
 	execute:         HTTP_Execute,
-	// Owned cache. Serialize client use and clear it before changing credentials.
-	// This allocator must outlive the client; nil selects the process heap.
+	// Owned cache. Serialize every client operation and clear this before
+	// changing credentials. access_token's borrow ends at the next successful
+	// refresh, client_token_clear, or API 401. There is no refresh waiter.
+	// nil selects the process heap, which must outlive the client.
 	cache_allocator: mem.Allocator,
 	access_token:    string,
 	expires_at:      i64,
@@ -94,8 +96,10 @@ client_token_clear :: proc(client: ^Client) {
 	client.token_allocator = {}
 }
 
-// Returns a borrowed cached bearer token. A refresh failure never exposes an
-// expired token. Client errors contain kinds/statuses, never server bodies.
+// Borrows the fresh cache, or the bearer just stored. now must not move
+// backwards. A miss, cancellation, or failed refresh returns an empty string
+// and leaves the previous cache allocated. Errors carry kinds and statuses,
+// never server bodies.
 access_token :: proc(client: ^Client, now: i64) -> (string, Error) {
 	if client == nil || client.credentials == nil {
 		return "", {kind = .Invalid_Config}
@@ -245,8 +249,9 @@ access_token_store :: proc(client: ^Client, now: i64, data: []u8) -> (string, Er
 		owned, now + lifetime, allocator
 	return client.access_token, {}
 }
-// Writes are not replayed automatically, including on 401. After an ambiguous
-// response the handler must reconcile its effect before deciding to retry.
+// Writes are not replayed, including 401, cancellation, transport failure,
+// a transient hint, and an unknown write effect. Reconcile an ambiguous
+// mutation before any caller-chosen retry.
 authenticated_request :: proc(
 	client: ^Client,
 	request: http.Request,
