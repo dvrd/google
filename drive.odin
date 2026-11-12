@@ -164,9 +164,9 @@ drive_folder_create :: proc(
 drive_operation_query :: proc(operation_key: string) -> string {
 	literal := drive_query_literal(operation_key)
 	defer delete(literal)
-	return fmt.aprintf(
-		"trashed = false and appProperties has { key='botOperation' and value=%s }",
-		literal,
+	// Drive's literal braces must not be interpreted as formatter placeholders.
+	return strings.concatenate(
+		{"trashed = false and appProperties has { key='botOperation' and value=", literal, " }"},
 	)
 }
 
