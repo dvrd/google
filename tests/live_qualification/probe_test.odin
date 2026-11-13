@@ -1,0 +1,230 @@
+package main
+
+import google "shared:google"
+import http "shared:http"
+import surf "shared:surf"
+import "core:encoding/json"
+import "core:mem"
+import "core:strings"
+import "core:testing"
+import "core:time"
+
+TEST_RUN :: "0123456789abcdef0123456789abcdef"
+TEST_SCOPE :: Scope{credential_file = "/fixture/not-opened.json",
+ spreadsheet_id = "fixture_sheet", drive_folder_id = "fixture_folder", allow_write = true}
+Fixture :: struct {
+ t: ^testing.T,
+ cells: Cells,
+ posts, tokens: int,
+ wrong_parent, wrong_name, wrong_tab, unknown_write, malformed_write: bool,
+ readback_failure: bool,
+ readback_wrong_range, readback_foreign, readback_wrong_cells: bool,
+}
+
+fixture_response :: proc(body: string, allocator: mem.Allocator) ->
+ (surf.Response, surf.HTTP_Error) {
+ response := surf.Response{status = 200, allocator = allocator}
+ response.body_storage = make([dynamic]u8, 0, len(body), allocator)
+ append(&response.body_storage, ..transmute([]u8)body)
+ response.body = response.body_storage[:]
+ return response, {}
+}
+
+fixture_execute :: proc(request: http.Request, config: surf.Config,
+ allocator: mem.Allocator) -> (surf.Response, surf.HTTP_Error) {
+ peer := cast(^Probe_Context)context.user_ptr
+ fixture := cast(^Fixture)peer.data
+ testing.expect(fixture.t, !config.allow_http && config.max_redirects == 0 && !config.http3)
+ testing.expect(fixture.t, config.max_body_size == 128 << 10 && config.timeout <= 10*time.Second)
+ if request.url == google.TOKEN_URL {
+  fixture.tokens += 1
+  return fixture_response(`{"access_token":"fixture-token",`+
+   `"token_type":"Bearer","expires_in":3600}`, allocator)
+ }
+ if strings.contains(request.url, "/drive/v3/files/") {
+  id, mime, parent := "fixture_folder", google.DRIVE_FOLDER_MIME, ""
+  if strings.contains(request.url, "fixture_sheet?") {
+   id, mime = "fixture_sheet", "application/vnd.google-apps.spreadsheet"
+   parent = "wrong_folder" if fixture.wrong_parent else "fixture_folder"
+  }
+  name := "wrong_name" if fixture.wrong_name else QUALIFICATION_NAME
+  body := strings.concatenate({`{"id":"`, id, `","name":"`, name, `","mimeType":"`,
+   mime, `","trashed":false,"parents":["`, parent, `"]}`})
+  defer delete(body)
+  return fixture_response(body, allocator)
+ }
+ if strings.contains(request.url, "includeGridData=false") {
+  title := "wrong_tab" if fixture.wrong_tab else QUALIFICATION_TAB
+  body := strings.concatenate({`{"spreadsheetId":"fixture_sheet",`+
+   `"sheets":[{"properties":{"title":"`, title, `"}}]}`})
+  defer delete(body)
+  return fixture_response(body, allocator)
+ }
+ if request.method == .POST {
+  fixture.posts += 1
+  testing.expect(fixture.t, strings.contains(string(request.body), `"valueInputOption":"RAW"`))
+  testing.expect(fixture.t, strings.contains(string(request.body), QUALIFICATION_RANGE))
+  fixture.cells = .Empty if strings.contains(string(request.body), `"values":[["",""]]`) else .Owned
+  if fixture.unknown_write {return {}, {kind = .IO_Failed, write_effect = .Unknown}}
+  if fixture.malformed_write {
+   return fixture_response(`{"spreadsheetId":"fixture_sheet"}`, allocator)
+  }
+  return fixture_response(`{"spreadsheetId":"fixture_sheet","totalUpdatedRows":1,`+
+   `"totalUpdatedColumns":2,"totalUpdatedCells":2,"totalUpdatedSheets":1}`, allocator)
+ }
+ if fixture.readback_failure && fixture.posts > 0 {
+  return {}, {kind = .IO_Failed, write_effect = .Not_Sent}
+ }
+ if fixture.posts > 0 {
+  if fixture.readback_wrong_range {
+   return fixture_response(`{"range":"Other!A1:B1","majorDimension":"ROWS"}`, allocator)
+  }
+  if fixture.readback_foreign {fixture.cells = .Foreign}
+  if fixture.readback_wrong_cells {
+   fixture.cells = .Empty if peer.action == .Write else .Owned
+  }
+ }
+ if fixture.cells == .Empty {
+  return fixture_response(`{"range":"WebtoolsQualification!A1:B1",`+
+   `"majorDimension":"ROWS"}`, allocator)
+ }
+ value := "foreign-private-value" if fixture.cells == .Foreign else TEST_RUN
+ body := strings.concatenate({`{"range":"WebtoolsQualification!A1:B1",`+
+  `"values":[["`, value, `","`, QUALIFICATION_VALUE, `"]]}`})
+ defer delete(body)
+ return fixture_response(body, allocator)
+}
+
+fixture_probe :: proc(t: ^testing.T, fixture: ^Fixture, action: Action,
+ allow_write := true) -> Result {
+ credentials: google.Credentials
+ error := google.credentials_refresh_token(&credentials, "fixture", "fixture", "fixture")
+ testing.expect_value(t, error.kind, .None)
+ defer google.credentials_clear(&credentials)
+ scope := TEST_SCOPE; scope.allow_write = allow_write
+ peer := Probe_Context{scope = scope, action = action, data = fixture, execute = fixture_execute,
+  deadline = time.tick_add(time.tick_now(), 5*time.Second)}
+ previous := context.user_ptr; context.user_ptr = &peer
+ defer context.user_ptr = previous
+ client := google.Client{credentials = &credentials, execute = guarded_execute,
+  cache_allocator = context.allocator}
+ defer google.client_clear(&client)
+ return probe(&client, scope, action, TEST_RUN, 1700000000)
+}
+
+@(test)
+scope_rejects_ambiguous_nested_and_unallowlisted_configuration :: proc(t: ^testing.T) {
+ for input in ([]string{`{}`, `{"schema":1,"schema":1}`, `{"x":[[[[[]]]]]}`, `{} {}`,
+  `{"schema":1,"credential_file":"relative","spreadsheet_id":"a",`+
+  `"drive_folder_id":"b","allow_write":false}`}) {
+  _, _, valid := scope_decode(transmute([]u8)input)
+  testing.expect(t, !valid)
+ }
+ input :: `{"schema":1,"credential_file":"/fixture/not-read.json",`+
+  `"spreadsheet_id":"fixture_sheet","drive_folder_id":"fixture_folder","allow_write":false}`
+ scope, document, valid := scope_decode(transmute([]u8)string(input))
+ if valid {defer json.destroy_value(document)}
+ testing.expect(t, valid && !scope.allow_write)
+}
+
+@(test)
+read_gate_uses_real_sdk_cache_and_explicit_refresh_without_mutation :: proc(t: ^testing.T) {
+ fixture := Fixture{t = t, cells = .Empty}
+ result := fixture_probe(t, &fixture, .Read, false)
+ testing.expect(t, result.ok && result.cells == .Empty)
+ testing.expect_value(t, fixture.posts, 0)
+ testing.expect_value(t, fixture.tokens, 2)
+}
+
+@(test)
+resource_mismatch_and_foreign_cells_cannot_be_overwritten :: proc(t: ^testing.T) {
+ for mode in 0..<4 {
+  fixture := Fixture{t = t, wrong_parent = mode == 0, wrong_name = mode == 1,
+   wrong_tab = mode == 2, cells = .Foreign if mode == 3 else .Empty}
+  result := fixture_probe(t, &fixture, .Write)
+  testing.expect(t, !result.ok)
+  testing.expect_value(t, fixture.posts, 0)
+ }
+}
+
+@(test)
+owned_write_readback_and_cleanup_have_bounded_exact_mutations :: proc(t: ^testing.T) {
+ fixture := Fixture{t = t, cells = .Empty}
+ written := fixture_probe(t, &fixture, .Write)
+ testing.expect(t, written.ok && written.cells == .Owned)
+ repeated := fixture_probe(t, &fixture, .Write)
+ testing.expect(t, repeated.ok && repeated.cells == .Owned)
+ testing.expect_value(t, fixture.posts, 1)
+ cleared := fixture_probe(t, &fixture, .Cleanup)
+ testing.expect(t, cleared.ok && cleared.cells == .Empty)
+ testing.expect_value(t, fixture.posts, 2)
+}
+
+@(test)
+ambiguous_write_is_not_replayed_and_reconciliation_is_read_only :: proc(t: ^testing.T) {
+ fixture := Fixture{t = t, cells = .Empty, unknown_write = true}
+ result := fixture_probe(t, &fixture, .Write)
+ testing.expect(t, !result.ok && result.write_effect == .Unknown)
+ testing.expect_value(t, fixture.posts, 1)
+ observed := fixture_probe(t, &fixture, .Reconcile)
+ testing.expect(t, observed.ok && observed.cells == .Owned)
+ testing.expect_value(t, fixture.posts, 1)
+}
+
+@(test)
+readonly_scope_and_malformed_write_result_never_claim_success :: proc(t: ^testing.T) {
+ fixture := Fixture{t = t, cells = .Empty}
+ blocked := fixture_probe(t, &fixture, .Write, false)
+ testing.expect_value(t, blocked.reason, .Write_Disabled)
+ testing.expect_value(t, fixture.posts, 0)
+ fixture.malformed_write = true
+ rejected := fixture_probe(t, &fixture, .Write)
+ testing.expect(t, !rejected.ok && rejected.reason == .Response_Mismatch)
+ testing.expect_value(t, fixture.posts, 1)
+}
+
+@(test)
+native_guard_rejects_wrong_hosts_resources_methods_and_exhausted_budget :: proc(t: ^testing.T) {
+ peer := Probe_Context{scope = TEST_SCOPE, action = .Read,
+  deadline = time.tick_add(time.tick_now(), time.Second)}
+ for request in ([]http.Request{{method = .GET, url = "http://sheets.googleapis.com"},
+  {method = .GET, url = "https://evil.invalid/"},
+  {method = .GET, url = google.SHEETS_URL+"foreign_sheet/values/A1"},
+  {method = .POST, url = google.SHEETS_URL+"fixture_sheet/values:batchUpdate"}}) {
+  testing.expect(t, !request_allowed(&peer, request))
+ }
+ previous := context.user_ptr; context.user_ptr = &peer
+ defer context.user_ptr = previous
+ peer.requests = 24
+ _, error := guarded_execute({method = .POST, url = google.TOKEN_URL}, {}, context.allocator)
+ testing.expect(t, error.kind == .Invalid_Config && error.write_effect == .Not_Sent)
+}
+
+@(test)
+successful_mutation_evidence_survives_a_readback_request_not_sent :: proc(t: ^testing.T) {
+ for action in ([]Action{.Write, .Cleanup}) {
+  fixture := Fixture{t = t, readback_failure = true,
+   cells = .Owned if action == .Cleanup else .Empty}
+  result := fixture_probe(t, &fixture, action)
+  testing.expect(t, !result.ok)
+  testing.expect_value(t, fixture.posts, 1)
+  testing.expect_value(t, result.write_effect, .Response_Received)
+  testing.expect_value(t, result.cells, .Unverified)
+ }
+}
+
+@(test)
+successful_mutation_evidence_survives_range_content_and_cleanup_mismatch :: proc(t: ^testing.T) {
+ for action in ([]Action{.Write, .Cleanup}) {
+  for mode in 0..<3 {
+   fixture := Fixture{t = t, cells = .Owned if action == .Cleanup else .Empty,
+    readback_wrong_range = mode == 0, readback_foreign = mode == 1,
+    readback_wrong_cells = mode == 2}
+   result := fixture_probe(t, &fixture, action)
+   testing.expect(t, !result.ok)
+   testing.expect_value(t, fixture.posts, 1)
+   testing.expect_value(t, result.write_effect, .Response_Received)
+   testing.expect_value(t, result.cells, .Foreign if mode == 1 else .Unverified)
+  }
+ }
+}
