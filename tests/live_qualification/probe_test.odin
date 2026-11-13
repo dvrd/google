@@ -20,6 +20,9 @@ Fixture :: struct {
  wrong_parent, wrong_name, wrong_tab, unknown_write, malformed_write: bool,
  readback_failure: bool,
  readback_wrong_range, readback_foreign, readback_wrong_cells: bool,
+ clock_seconds: i64,
+ waits: int,
+ clock_stalled, expiry_refresh_fails: bool,
 }
 
 fixture_response :: proc(body: string, allocator: mem.Allocator) ->
@@ -39,6 +42,9 @@ fixture_execute :: proc(request: http.Request, config: surf.Config,
  testing.expect(fixture.t, config.max_body_size == 128 << 10 && config.timeout <= 10*time.Second)
  if request.url == google.TOKEN_URL {
   fixture.tokens += 1
+  if fixture.expiry_refresh_fails && fixture.tokens == 2 {
+   return {}, {kind = .IO_Failed, write_effect = .Not_Sent}
+  }
   return fixture_response(`{"access_token":"fixture-token",`+
    `"token_type":"Bearer","expires_in":3600}`, allocator)
  }
@@ -96,6 +102,14 @@ fixture_execute :: proc(request: http.Request, config: surf.Config,
  return fixture_response(body, allocator)
 }
 
+fixture_utc :: proc(data: rawptr) -> i64 {return (cast(^Fixture)data).clock_seconds}
+fixture_wait :: proc(data: rawptr, duration: time.Duration) {
+ fixture := cast(^Fixture)data
+ assert(duration == 2*time.Second)
+ fixture.waits += 1
+ if !fixture.clock_stalled {fixture.clock_seconds += 2}
+}
+
 fixture_probe :: proc(t: ^testing.T, fixture: ^Fixture, action: Action,
  allow_write := true) -> Result {
  credentials: google.Credentials
@@ -103,7 +117,9 @@ fixture_probe :: proc(t: ^testing.T, fixture: ^Fixture, action: Action,
  testing.expect_value(t, error.kind, .None)
  defer google.credentials_clear(&credentials)
  scope := TEST_SCOPE; scope.allow_write = allow_write
+ fixture.clock_seconds = 1700000000
  peer := Probe_Context{scope = scope, action = action, data = fixture, execute = fixture_execute,
+  utc_now = fixture_utc, wait = fixture_wait,
   deadline = time.tick_add(time.tick_now(), 5*time.Second)}
  previous := context.user_ptr; context.user_ptr = &peer
  defer context.user_ptr = previous
@@ -129,12 +145,14 @@ scope_rejects_ambiguous_nested_and_unallowlisted_configuration :: proc(t: ^testi
 }
 
 @(test)
-read_gate_uses_real_sdk_cache_and_explicit_refresh_without_mutation :: proc(t: ^testing.T) {
+read_gate_uses_sdk_cache_expiry_boundary_with_fake_clock_without_mutation :: proc(t: ^testing.T) {
  fixture := Fixture{t = t, cells = .Empty}
  result := fixture_probe(t, &fixture, .Read, false)
  testing.expect(t, result.ok && result.cells == .Empty)
  testing.expect_value(t, fixture.posts, 0)
  testing.expect_value(t, fixture.tokens, 2)
+ testing.expect_value(t, fixture.waits, 1)
+ testing.expect_value(t, fixture.clock_seconds, i64(1700000002))
 }
 
 @(test)
@@ -261,4 +279,18 @@ missing_roots_remain_invalid_and_trust_load_failure_is_typed_unsent :: proc(t: ^
  testing.expect_value(t, result.write_effect, .Not_Sent)
  testing.expect_value(t, result.cells, .Unverified)
  testing.expect_value(t, result.requests, 0)
+}
+
+@(test)
+read_expiry_gate_rejects_stalled_time_and_failed_exchange_without_write :: proc(t: ^testing.T) {
+ for failed_refresh in ([]bool{false, true}) {
+  fixture := Fixture{t = t, cells = .Empty, clock_stalled = !failed_refresh,
+   expiry_refresh_fails = failed_refresh}
+  result := fixture_probe(t, &fixture, .Read, false)
+  testing.expect(t, !result.ok)
+  testing.expect_value(t, result.reason, .Provider_Error if failed_refresh else .Response_Mismatch)
+  testing.expect_value(t, fixture.tokens, 2 if failed_refresh else 1)
+  testing.expect_value(t, fixture.posts, 0)
+  testing.expect_value(t, fixture.waits, 1)
+ }
 }

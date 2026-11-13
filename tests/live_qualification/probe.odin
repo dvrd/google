@@ -15,6 +15,9 @@ Probe_Context :: struct {
  deadline: time.Tick,
  requests, token_exchanges: int,
  execute: google.HTTP_Execute,
+ // Offline fixtures inject time; the live path always samples real UTC.
+ utc_now: proc(rawptr) -> i64,
+ wait: proc(rawptr, time.Duration),
  data: rawptr,
 }
 
@@ -163,21 +166,64 @@ cells_write :: proc(client: ^google.Client, scope: Scope, run_id: string,
  return after
 }
 
+probe_utc :: proc(peer: ^Probe_Context) -> i64 {
+ if peer.utc_now != nil {return peer.utc_now(peer.data)}
+ return time.now()._nsec/1_000_000_000
+}
+
+// Shorten local cache metadata only. Never advance JWT signing time or the OS
+// clock, clear the cache, retain an old borrow across refresh, or log a bearer.
+// This qualifies the live cache-expiry branch, not natural provider expiry.
+probe_cache_expiry :: proc(client: ^google.Client, peer: ^Probe_Context) -> Result {
+ if peer == nil {return {reason = .Invalid_Arguments}}
+ now := probe_utc(peer)
+ first, first_error := google.access_token(client, now)
+ if first_error.kind != .None {return result_provider(first_error)}
+ if first == "" || now < 0 || now > max(i64)-86400 || client.expires_at <= now+61 {
+  return {reason = .Response_Mismatch}
+ }
+ exchanges := peer.token_exchanges
+ client.expires_at = now+61
+ second, second_error := google.access_token(client, now)
+ if second_error.kind != .None {return result_provider(second_error)}
+ if peer.token_exchanges != exchanges {return {reason = .Response_Mismatch}}
+ if first != second {return {reason = .Response_Mismatch}}
+ // Both borrows end at the next successful refresh. Do not inspect them again.
+ if time.tick_diff(time.tick_now(), peer.deadline) <= 2*time.Second {
+  return {reason = .Request_Limit}
+ }
+ if peer.wait != nil {peer.wait(peer.data, 2*time.Second)} else {time.sleep(2*time.Second)}
+ if time.tick_diff(time.tick_now(), peer.deadline) <= 0 {return {reason = .Request_Limit}}
+ refreshed_now := probe_utc(peer)
+ if refreshed_now < now+1 {return {reason = .Response_Mismatch}}
+ refreshed, refresh_error := google.access_token(client, refreshed_now)
+ if refresh_error.kind != .None {return result_provider(refresh_error)}
+ if refreshed == "" || peer.token_exchanges != exchanges+1 || client.expires_at <= refreshed_now+60 {
+  return {reason = .Response_Mismatch}
+ }
+ reuse_now := probe_utc(peer)
+ if reuse_now < refreshed_now || reuse_now >= client.expires_at-60 {return {reason = .Response_Mismatch}}
+ reused, reuse_error := google.access_token(client, reuse_now)
+ if reuse_error.kind != .None {return result_provider(reuse_error)}
+ if peer.token_exchanges != exchanges+1 {return {reason = .Response_Mismatch}}
+ if reused == "" || refreshed != reused {
+  return {reason = .Response_Mismatch}
+ }
+ return {ok = true}
+}
+
 probe :: proc(client: ^google.Client, scope: Scope, action: Action,
  run_id: string, now: i64) -> Result {
  if !run_id_valid(run_id) {return {reason = .Invalid_Arguments}}
- checked := resource_check(client, scope, now)
+ observed_now := now
+ checked := resource_check(client, scope, observed_now)
  if !checked.ok {return checked}
  if action == .Read {
-  first, first_error := google.access_token(client, now)
-  if first_error.kind != .None {return result_provider(first_error)}
-  second, second_error := google.access_token(client, now)
-  if second_error.kind != .None {return result_provider(second_error)}
-  if first == "" || first != second {return {reason = .Response_Mismatch}}
-  google.client_token_clear(client)
-  _, refresh_error := google.access_token(client, now)
-  if refresh_error.kind != .None {return result_provider(refresh_error)}
+  peer := cast(^Probe_Context)context.user_ptr
+  refreshed := probe_cache_expiry(client, peer)
+  if !refreshed.ok {return refreshed}
+  observed_now = probe_utc(peer)
  }
- if action == .Read || action == .Reconcile {return cells_read(client, scope, run_id, now)}
- return cells_write(client, scope, run_id, action, now)
+ if action == .Read || action == .Reconcile {return cells_read(client, scope, run_id, observed_now)}
+ return cells_write(client, scope, run_id, action, observed_now)
 }

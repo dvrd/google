@@ -54,8 +54,16 @@ python3 google/tests/live_qualification/run.py run \
 Default read-only qualification uses Drive readonly permission, which Google
 also permits for Sheets value GETs ([official scope reference](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.values/get)).
 It verifies folder/spreadsheet identity and parentage, the reserved tab/range,
-token-cache reuse and an explicit fresh token exchange. It does not simulate an
-expired live token or claim credential-rotation, throttling or all API coverage.
+token-cache reuse and controlled local cache expiry against real OAuth. It
+shortens only the cached expiry metadata to real UTC +61 seconds, verifies a cache
+hit, waits two seconds within the existing process deadline, samples real
+UTC again, and verifies exactly one refresh at the SDK's 60-second safety margin
+followed by cache reuse and a read-only GET. It never clears the cache, advances
+JWT timestamps, changes the OS clock, weakens credentials or logs a bearer.
+This exercises the expiry branch with a real provider; it does not wait for the
+provider token's natural approximately one-hour lifetime or claim credential
+rotation, throttling or all API coverage. Offline tests inject a clock/wait and
+exercise the same branch without sleeping.
 
 Set `allow_write=true` **before planning** to test a mutation. That selects Sheets
 write plus Drive metadata readonly permissions. The only write target is the
