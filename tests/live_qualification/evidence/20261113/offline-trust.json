@@ -1,0 +1,129 @@
+{
+  "issue": "OKAMI-415",
+  "offline_only": true,
+  "provider_calls": false,
+  "credential_contents_read": false,
+  "resources_created": false,
+  "records": [
+    {
+      "name": "runner",
+      "exit_code": 0,
+      "seconds": 0.3674149159924127,
+      "command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "google/tests/live_qualification",
+        "-p",
+        "test_*.py",
+        "-v"
+      ],
+      "log": "/tmp/google415-trust-runner.log"
+    },
+    {
+      "name": "build",
+      "exit_code": 0,
+      "seconds": 3.9468931669835,
+      "command": [
+        "../odin",
+        "build",
+        "google/tests/live_qualification",
+        "-collection:shared=/Users/kakurega/dev/oss/Odin/shared",
+        "-out:/tmp/google415-native-trust",
+        "-thread-count:1",
+        "-vet",
+        "-warnings-as-errors"
+      ],
+      "log": "/tmp/google415-trust-build.log"
+    },
+    {
+      "name": "address",
+      "exit_code": 0,
+      "seconds": 5.544288333039731,
+      "command": [
+        "../odin",
+        "test",
+        "google/tests/live_qualification",
+        "-collection:shared=/Users/kakurega/dev/oss/Odin/shared",
+        "-out:/tmp/google415-trust-address",
+        "-thread-count:1",
+        "-vet",
+        "-warnings-as-errors",
+        "-sanitize:address",
+        "-define:ODIN_TEST_THREADS=1",
+        "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
+      ],
+      "log": "/tmp/google415-trust-address.log"
+    },
+    {
+      "name": "thread",
+      "exit_code": 0,
+      "seconds": 5.903806166956201,
+      "command": [
+        "../odin",
+        "test",
+        "google/tests/live_qualification",
+        "-collection:shared=/Users/kakurega/dev/oss/Odin/shared",
+        "-out:/tmp/google415-trust-thread",
+        "-thread-count:1",
+        "-vet",
+        "-warnings-as-errors",
+        "-sanitize:thread",
+        "-define:ODIN_TEST_THREADS=1",
+        "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
+      ],
+      "log": "/tmp/google415-trust-thread.log"
+    }
+  ],
+  "source_before": {
+    "google/tests/live_qualification/main.odin": "d7758ec3ab6166ee1bd7e6e574f6f5b6b692ab56ff4c04c745412c74996d1247",
+    "google/tests/live_qualification/probe_test.odin": "894349d17a015851a4b6cdd27b66ab46722e4c5631d02ceb5ee79a79807aee77",
+    "google/tests/live_qualification/probe.odin": "f2a1a9249e97aac0cb4978387f0b9a8bbc062654277adea3dee2a7c709bd957f",
+    "google/tests/live_qualification/run.py": "8a99cafb2b9f60fe0fdd36ffd4d035a0012f1fe2b3578601150c923634e82d6e",
+    "google/tests/live_qualification/test_runner.py": "1d513e123c00f13a1c2e7456e1a79c78c3450160459c06c8b95b9a7d3923c6ba",
+    "google/tests/live_qualification/README.md": "1bb4d123569b9dbbe70ccefecb89c2d4e847238c1293e906f925f1673f01acf9"
+  },
+  "source_after": {
+    "google/tests/live_qualification/main.odin": "d7758ec3ab6166ee1bd7e6e574f6f5b6b692ab56ff4c04c745412c74996d1247",
+    "google/tests/live_qualification/probe_test.odin": "894349d17a015851a4b6cdd27b66ab46722e4c5631d02ceb5ee79a79807aee77",
+    "google/tests/live_qualification/probe.odin": "f2a1a9249e97aac0cb4978387f0b9a8bbc062654277adea3dee2a7c709bd957f",
+    "google/tests/live_qualification/run.py": "8a99cafb2b9f60fe0fdd36ffd4d035a0012f1fe2b3578601150c923634e82d6e",
+    "google/tests/live_qualification/test_runner.py": "1d513e123c00f13a1c2e7456e1a79c78c3450160459c06c8b95b9a7d3923c6ba",
+    "google/tests/live_qualification/README.md": "1bb4d123569b9dbbe70ccefecb89c2d4e847238c1293e906f925f1673f01acf9"
+  },
+  "source_unchanged": true,
+  "compiler_before": "dac83d6eb5faaf9f62cef37297f34a0e21dbe3976a8b8a52c81f3db3d90f0b9c",
+  "compiler_after": "dac83d6eb5faaf9f62cef37297f34a0e21dbe3976a8b8a52c81f3db3d90f0b9c",
+  "compiler_unchanged": true,
+  "native_tests": 11,
+  "runner_tests": 14,
+  "regression_red_log": "/tmp/google415-trust-red.log",
+  "regression_green_log": "/tmp/google415-trust-green.log",
+  "uses_real_platform_root_loader": true,
+  "uses_real_tls_config_validation_without_dial": true,
+  "binary": "/tmp/google415-native-trust",
+  "binary_sha256": "f9c74404e64982cbebee5d90e9c3c9c2bf7f27002142d22c3591452a3695f55f",
+  "negative_native_cli": [
+    {
+      "case": "scope-hash-mismatch",
+      "exit_code": 2,
+      "reason": "Invalid_Scope",
+      "trust_kind": "None",
+      "cells": "Unverified"
+    },
+    {
+      "case": "invalid-action",
+      "exit_code": 2,
+      "reason": "Invalid_Arguments",
+      "trust_kind": "None",
+      "cells": "Unverified"
+    }
+  ],
+  "regression_log_sha256": {
+    "regression_red_log": "e9a0600b76759dd52304c9c4746d5cd3ca25b569ff5e778084fd192a9c581d3c",
+    "regression_green_log": "06d0c25ddb2b1a8a563f77ee7a37cf18b059ca979a17941ff84c3721b8fc6f4d"
+  },
+  "trust_policy": "Explicit systemRootPool loaded beforecredentials; client cleanup precedespool destruction; trustloadfailure typed Not_Sent; nilroots never accepted"
+}

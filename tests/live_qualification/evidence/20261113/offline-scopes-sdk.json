@@ -1,0 +1,169 @@
+{
+  "issue": "OKAMI-415",
+  "scope": "Sheets readonly least privilege",
+  "records": [
+    {
+      "name": "sdk-address",
+      "command": [
+        "/Users/kakurega/dev/oss/Odin/odin",
+        "test",
+        "/Users/kakurega/dev/oss/Odin/shared/google/tests",
+        "-out:/tmp/google415-readonly-final-sdk-address",
+        "-thread-count:1",
+        "-vet",
+        "-warnings-as-errors",
+        "-sanitize:address",
+        "-define:ODIN_TEST_THREADS=1",
+        "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
+      ],
+      "exit_code": 0,
+      "seconds": 6.277946583984885,
+      "tests": 27,
+      "log": "/tmp/google415-readonly-final-sdk-address.log",
+      "log_sha256": "20e057ec8a08ef9e6d8c6eceae889422129d9cdcc7fec96bba4a2c36c9f950c4"
+    },
+    {
+      "name": "sdk-thread",
+      "command": [
+        "/Users/kakurega/dev/oss/Odin/odin",
+        "test",
+        "/Users/kakurega/dev/oss/Odin/shared/google/tests",
+        "-out:/tmp/google415-readonly-final-sdk-thread",
+        "-thread-count:1",
+        "-vet",
+        "-warnings-as-errors",
+        "-sanitize:thread",
+        "-define:ODIN_TEST_THREADS=1",
+        "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
+      ],
+      "exit_code": 0,
+      "seconds": 4.110901041014586,
+      "tests": 27,
+      "log": "/tmp/google415-readonly-final-sdk-thread.log",
+      "log_sha256": "cb2f4523f13f4a4be6dc7dab189fcd697bfd8f789d0eb14584ec09f820aea12b"
+    },
+    {
+      "name": "probe-address",
+      "command": [
+        "/Users/kakurega/dev/oss/Odin/odin",
+        "test",
+        "/Users/kakurega/dev/oss/Odin/shared/google/tests/live_qualification",
+        "-out:/tmp/google415-readonly-final-probe-address",
+        "-thread-count:1",
+        "-vet",
+        "-warnings-as-errors",
+        "-sanitize:address",
+        "-define:ODIN_TEST_THREADS=1",
+        "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
+      ],
+      "exit_code": 0,
+      "seconds": 5.048800499993376,
+      "tests": 13,
+      "log": "/tmp/google415-readonly-final-probe-address.log",
+      "log_sha256": "08023b1c4204b21c12b66633c6b93f959fcd89c2464c0642f26026b0aa04956f"
+    },
+    {
+      "name": "probe-thread",
+      "command": [
+        "/Users/kakurega/dev/oss/Odin/odin",
+        "test",
+        "/Users/kakurega/dev/oss/Odin/shared/google/tests/live_qualification",
+        "-out:/tmp/google415-readonly-final-probe-thread",
+        "-thread-count:1",
+        "-vet",
+        "-warnings-as-errors",
+        "-sanitize:thread",
+        "-define:ODIN_TEST_THREADS=1",
+        "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
+      ],
+      "exit_code": 0,
+      "seconds": 5.67319108301308,
+      "tests": 13,
+      "log": "/tmp/google415-readonly-final-probe-thread.log",
+      "log_sha256": "30860d37165b442bb9169e7d389fd8274826c786693aaa5bbad366301288e069"
+    },
+    {
+      "name": "build",
+      "command": [
+        "/Users/kakurega/dev/oss/Odin/odin",
+        "build",
+        "/Users/kakurega/dev/oss/Odin/shared/google/tests/live_qualification",
+        "-out:/tmp/google415-readonly-native",
+        "-thread-count:1",
+        "-vet",
+        "-warnings-as-errors"
+      ],
+      "exit_code": 0,
+      "seconds": 3.4993095419486053,
+      "tests": null,
+      "log": "/tmp/google415-readonly-final-build.log",
+      "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "standalone",
+      "command": [
+        "python3",
+        "/Users/kakurega/dev/oss/Odin/shared/google/tests/standalone.py",
+        "--odin",
+        "/Users/kakurega/dev/oss/Odin/odin"
+      ],
+      "exit_code": 0,
+      "seconds": 4.567103000008501,
+      "tests": 27,
+      "log": "/tmp/google415-readonly-final-standalone.log",
+      "log_sha256": "41a9a09fd717957ebd003ab6daf7fba22c7a3d35b385d03ca1b591d07d726d99"
+    },
+    {
+      "name": "runner",
+      "command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "/Users/kakurega/dev/oss/Odin/shared/google/tests/live_qualification",
+        "-p",
+        "test_*.py",
+        "-v"
+      ],
+      "exit_code": 0,
+      "seconds": 0.37069999997038394,
+      "tests": 14,
+      "log": "/tmp/google415-readonly-final-runner.log",
+      "log_sha256": "04c5322b8cb547c26ac4de67f3ef26beca284a168f11e7e72910083f14b6b111"
+    }
+  ],
+  "source_before": {
+    "scope.odin": "acdd44637f953ec6cab0cff0124acdaff2bc091e0b1d6711305de5e46e38513c",
+    "README.md": "7a494f6756cce316d7064f12a41dd39789f143bc0eacc52cc4c5fcf82e589e81",
+    "tests/quota_scope_test.odin": "46d2495869d3556f35d4786e5261373cd5f9f8ef8e01f73011799a098d8d40e5",
+    "tests/live_qualification/main.odin": "c64627df7c259932386dc9bd1e13c91ecc33f9301882e56855aa49de8d845955",
+    "tests/live_qualification/probe_test.odin": "ccd2696735c35c3911f5d53b0cb69f73437adea38a11ca080612f3ab7181ecc8",
+    "tests/live_qualification/README.md": "04ec6a7cf4018f80a76cf4841df6ba87acc905577f923b3addfc16b8e2b01eb6"
+  },
+  "source_after": {
+    "scope.odin": "acdd44637f953ec6cab0cff0124acdaff2bc091e0b1d6711305de5e46e38513c",
+    "README.md": "7a494f6756cce316d7064f12a41dd39789f143bc0eacc52cc4c5fcf82e589e81",
+    "tests/quota_scope_test.odin": "46d2495869d3556f35d4786e5261373cd5f9f8ef8e01f73011799a098d8d40e5",
+    "tests/live_qualification/main.odin": "c64627df7c259932386dc9bd1e13c91ecc33f9301882e56855aa49de8d845955",
+    "tests/live_qualification/probe_test.odin": "ccd2696735c35c3911f5d53b0cb69f73437adea38a11ca080612f3ab7181ecc8",
+    "tests/live_qualification/README.md": "04ec6a7cf4018f80a76cf4841df6ba87acc905577f923b3addfc16b8e2b01eb6"
+  },
+  "compiler_sha256": "dac83d6eb5faaf9f62cef37297f34a0e21dbe3976a8b8a52c81f3db3d90f0b9c",
+  "compiler_unchanged": true,
+  "provider_calls": false,
+  "commits": false,
+  "mesa_writes": false,
+  "binary": "/tmp/google415-readonly-native",
+  "binary_sha256": "cc0516c887d5d315f4a3e67f4d380b8694dcbee4092cedea9270e0754c825469",
+  "red": [
+    "/tmp/google415-readonly-scope-red.log",
+    "/tmp/google415-readonly-probe-red.log"
+  ],
+  "primary_docs": [
+    "https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.values/get",
+    "https://developers.google.com/workspace/drive/api/reference/rest/v3/files/get",
+    "https://developers.google.com/workspace/drive/api/guides/api-specific-auth"
+  ],
+  "source_unchanged": true
+}
