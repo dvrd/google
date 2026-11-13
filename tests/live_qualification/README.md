@@ -135,3 +135,13 @@ intent-before-call, plan-only behavior, binding/singleton/permissions, explicit
 reconciliation, process output limits and redaction. Real provider403/429,
 pagination, long-lived expiry and key rotation need separate scoped live evidence;
 existing SDK offline tests retain their more detailed fake-provider coverage.
+
+The offline qualification fault matrix injects API401,403,429 and503 through the
+SDK executor boundary. It checks one OAuth exchange/one failing metadata read,
+no hidden request replay or mutation,401 token-cache invalidation, typed status
+retention and redacted receipts. Runner controls keep failed read/write intents
+bound to the original run ID and require explicit reconciliation/review. These
+are deterministic failure controls, not actual provider throttling, natural
+credential expiry or restricted-role evidence. Deliberate request floods and
+project quota changes are outside this test; prior live denial/cache-expiry and
+storage-quota receipts must retain their separate, narrower descriptions.
