@@ -94,6 +94,13 @@ scope. The whole native action sequence is bounded to180 seconds; each child to
 to8KiB. Stderr is discarded. TLS trust is native; HTTP, redirects and HTTP3 are
 disabled. This is a finite manual qualification, not a background service.
 
+Before credentials/networking, the probe loads an explicit native system
+`Root_Pool`. Its lifetime covers the entire Google client and all HTTP/TLS calls;
+client cleanup precedes pool destruction. Missing/failed trust loading stops
+with `Trust_Root_Error`, a bounded `trust_kind`, and `Not_Sent`. Verification is
+never bypassed, no private CA override is accepted, and no fallback to nil roots
+or an insecure transport is attempted.
+
 Offline verification, with no credentials or provider calls:
 
 ```sh

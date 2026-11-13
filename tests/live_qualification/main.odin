@@ -4,6 +4,7 @@ import google "shared:google"
 import files "shared:files"
 import surf "shared:surf"
 import "core:crypto/sha2"
+import tls "core:crypto/tls"
 import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
@@ -24,6 +25,7 @@ Action :: enum {Read, Write, Reconcile, Cleanup}
 Reason :: enum {
  None, Invalid_Arguments, Invalid_Scope, Credential_Error, Request_Limit,
  Provider_Error, Resource_Mismatch, Foreign_Cell, Write_Disabled, Response_Mismatch,
+ Trust_Root_Error,
 }
 // A zero result must never imply that an unread range was empty.
 Cells :: enum {Unverified, Empty, Owned, Foreign}
@@ -32,6 +34,7 @@ Result :: struct {
  ok: bool,
  reason: Reason,
  provider_kind: google.Error_Kind,
+ trust_kind: tls.Root_Error_Kind,
  provider_status: int,
  write_effect: surf.HTTP_Write_Effect,
  cells: Cells,
@@ -85,6 +88,51 @@ result_provider :: proc(error: google.Error) -> Result {
   provider_status = error.status, write_effect = error.http.write_effect}
 }
 
+probe_http_config :: proc(roots: ^tls.Root_Pool) -> surf.Config {
+ config := surf.Config{timeout = 10*time.Second, setup_timeout = 5*time.Second,
+  max_body_size = 128 << 10}
+ if roots != nil && roots.count > 0 && roots.count <= len(roots.roots) {
+  config.tls.root_cas = roots.roots[:roots.count]
+ }
+ return config
+}
+
+probe_trust_error :: proc(error: tls.Root_Error_Kind) -> Result {
+ return {schema = 1, reason = .Trust_Root_Error, trust_kind = error,
+  write_effect = .Not_Sent}
+}
+
+probe_live :: proc(scope: Scope, action: Action, run_id: string) -> Result {
+ deadline := time.tick_add(time.tick_now(), 90*time.Second)
+ roots: tls.Root_Pool
+ // Client/TLS configurations borrow this stable pool. Register its destruction
+ // before Client so the later Client cleanup runs first on every return path.
+ defer tls.root_pool_destroy(&roots)
+ loaded := tls.root_pool_load_system(&roots)
+ if loaded.kind != .None {return probe_trust_error(loaded.kind)}
+ if roots.count == 0 {return probe_trust_error(.No_Certificates)}
+ credentials: google.Credentials
+ permissions := google.DRIVE_READONLY_SCOPE
+ if scope.allow_write {permissions = google.SHEETS_SCOPE+" "+google.DRIVE_METADATA_SCOPE}
+ error := google.credentials_service_account_file_scoped(&credentials,
+  scope.credential_file, permissions)
+ if error.kind != .None {return {schema = 1, reason = .Credential_Error}}
+ defer google.credentials_clear(&credentials)
+ peer := Probe_Context{scope = scope, action = action,
+  deadline = deadline}
+ previous := context.user_ptr
+ context.user_ptr = &peer
+ defer context.user_ptr = previous
+ client := google.Client{credentials = &credentials, execute = guarded_execute,
+  cache_allocator = context.allocator, http_config = probe_http_config(&roots)}
+ defer google.client_clear(&client)
+ result := probe(&client, scope, action, run_id, time.now()._nsec/1_000_000_000)
+ result.schema = 1
+ result.requests = peer.requests
+ result.token_exchanges = peer.token_exchanges
+ return result
+}
+
 main_run :: proc() -> Result {
  if len(os.args) != 9 || os.args[1] != "--scope" || os.args[3] != "--run-id" ||
     os.args[5] != "--action" || os.args[7] != "--scope-sha256" || !run_id_valid(os.args[4]) {
@@ -112,27 +160,7 @@ main_run :: proc() -> Result {
  scope, document, valid := scope_decode(bytes)
  if !valid {return {schema = 1, reason = .Invalid_Scope}}
  defer json.destroy_value(document)
- credentials: google.Credentials
- permissions := google.DRIVE_READONLY_SCOPE
- if scope.allow_write {permissions = google.SHEETS_SCOPE+" "+google.DRIVE_METADATA_SCOPE}
- error := google.credentials_service_account_file_scoped(&credentials,
-  scope.credential_file, permissions)
- if error.kind != .None {return {schema = 1, reason = .Credential_Error}}
- defer google.credentials_clear(&credentials)
- peer := Probe_Context{scope = scope, action = action,
-  deadline = time.tick_add(time.tick_now(), 90*time.Second)}
- previous := context.user_ptr
- context.user_ptr = &peer
- defer context.user_ptr = previous
- client := google.Client{credentials = &credentials, execute = guarded_execute,
-  cache_allocator = context.allocator, http_config = {timeout = 10*time.Second,
-  setup_timeout = 5*time.Second, max_body_size = 128 << 10}}
- defer google.client_clear(&client)
- result := probe(&client, scope, action, os.args[4], time.now()._nsec/1_000_000_000)
- result.schema = 1
- result.requests = peer.requests
- result.token_exchanges = peer.token_exchanges
- return result
+ return probe_live(scope, action, os.args[4])
 }
 
 main :: proc() {

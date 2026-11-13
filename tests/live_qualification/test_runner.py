@@ -17,7 +17,8 @@ R = importlib.util.module_from_spec(SPEC); SPEC.loader.exec_module(R)
 def outcome(ok=True, cells='Empty', effect='Response_Received'):
     return {'schema': 1, 'ok': ok, 'reason': 'None' if ok else 'Provider_Error',
             'provider_kind': 'None' if ok else 'HTTP_Failed', 'provider_status': 200 if ok else 0,
-            'write_effect': effect, 'cells': cells, 'requests': 6, 'token_exchanges': 2}
+            'write_effect': effect, 'cells': cells, 'requests': 6, 'token_exchanges': 2,
+            'trust_kind': 'None'}
 
 
 class Tests(unittest.TestCase):
@@ -196,6 +197,23 @@ class Tests(unittest.TestCase):
             self.assertEqual(result['write_result']['write_effect'], 'Response_Received')
             self.assertEqual(result['cleanup_result']['write_effect'], 'Not_Sent')
             self.assertFalse(result['qualified'])
+
+    def test_typed_trust_failure_is_retained_but_unrecognized_text_is_redacted(self):
+        for kind in ('Read_Failed', 'fake_private_trust_material'):
+            with tempfile.TemporaryDirectory() as tmp:
+                value = outcome(False, cells='Unverified', effect='Not_Sent')
+                value.update(reason='Trust_Root_Error', provider_kind='None', trust_kind=kind,
+                             requests=0, token_exchanges=0)
+                script = '#!'+sys.executable+'\nimport sys\nprint('+repr(json.dumps(value))+')\nsys.exit(2)\n'
+                args, _ = self.fixture(tmp, False, script); R.prepare(args)
+                result = R.run(args)
+                self.assertEqual(result['phase'], 'READ_INTENT')
+                self.assertFalse(result['qualified'])
+                if kind == 'Read_Failed':
+                    self.assertEqual(result['last_result']['trust_kind'], 'Read_Failed')
+                    self.assertEqual(result['last_result']['write_effect'], 'Not_Sent')
+                else:
+                    self.assertNotIn(kind, (args.state_dir/'receipt.json').read_text())
 
 
 if __name__ == '__main__': unittest.main()

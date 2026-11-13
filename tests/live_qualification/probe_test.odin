@@ -3,6 +3,7 @@ package main
 import google "shared:google"
 import http "shared:http"
 import surf "shared:surf"
+import tls "core:crypto/tls"
 import "core:encoding/json"
 import "core:mem"
 import "core:strings"
@@ -227,4 +228,37 @@ successful_mutation_evidence_survives_range_content_and_cleanup_mismatch :: proc
    testing.expect_value(t, result.cells, .Foreign if mode == 1 else .Unverified)
   }
  }
+}
+
+@(test)
+native_http_configuration_keeps_explicit_system_roots_until_client_cleanup :: proc(t: ^testing.T) {
+ roots: tls.Root_Pool
+ defer tls.root_pool_destroy(&roots)
+ loaded := tls.root_pool_load_system(&roots)
+ if !testing.expect(t, loaded.kind == .None && roots.count > 0) {return}
+ config := probe_http_config(&roots)
+ settings := config.tls
+ settings.server_name = "oauth2.googleapis.com"
+ testing.expect_value(t, tls.config_validate(settings), .None)
+ testing.expect(t, len(config.tls.root_cas) == roots.count)
+ testing.expect(t, raw_data(config.tls.root_cas) == raw_data(roots.roots[:roots.count]))
+ client := google.Client{http_config = config}
+ google.client_clear(&client)
+ testing.expect(t, roots.count > 0 && roots.roots[0] != nil)
+}
+
+@(test)
+missing_roots_remain_invalid_and_trust_load_failure_is_typed_unsent :: proc(t: ^testing.T) {
+ empty: tls.Root_Pool
+ for config in ([]surf.Config{probe_http_config(nil), probe_http_config(&empty)}) {
+  settings := config.tls
+  settings.server_name = "oauth2.googleapis.com"
+  testing.expect_value(t, tls.config_validate(settings), .Missing_Trust_Roots)
+ }
+ result := probe_trust_error(.Read_Failed)
+ testing.expect(t, !result.ok && result.reason == .Trust_Root_Error)
+ testing.expect_value(t, result.trust_kind, .Read_Failed)
+ testing.expect_value(t, result.write_effect, .Not_Sent)
+ testing.expect_value(t, result.cells, .Unverified)
+ testing.expect_value(t, result.requests, 0)
 }

@@ -24,18 +24,21 @@ import time
 MAX_JSON = 16384
 MAX_OUTPUT = 8192
 TOTAL_SECONDS = 180
+NATIVE_SECONDS = 90
 ID = re.compile(r'[A-Za-z0-9_-]{8,200}')
 RUN_ID = re.compile(r'[0-9a-f]{32}')
 SCOPE_KEYS = {'schema', 'credential_file', 'spreadsheet_id', 'drive_folder_id', 'allow_write'}
 RESULT_KEYS = {'schema', 'ok', 'reason', 'provider_kind', 'provider_status',
-               'write_effect', 'cells', 'requests', 'token_exchanges'}
+               'write_effect', 'cells', 'requests', 'token_exchanges', 'trust_kind'}
 REASONS = {'None', 'Invalid_Arguments', 'Invalid_Scope', 'Credential_Error',
            'Request_Limit', 'Provider_Error', 'Resource_Mismatch', 'Foreign_Cell',
-           'Write_Disabled', 'Response_Mismatch'}
+           'Write_Disabled', 'Response_Mismatch', 'Trust_Root_Error'}
 PROVIDER_KINDS = {'None', 'Invalid_Config', 'Invalid_Credentials', 'Invalid_Private_Key',
                   'Invalid_Time', 'Invalid_Range', 'Invalid_Request', 'Invalid_Response',
                   'Allocation_Failed', 'Signing_Failed', 'Read_Failed', 'HTTP_Failed',
                   'Unauthorized', 'Forbidden', 'Rate_Limited', 'API_Failed'}
+TRUST_KINDS = {'None', 'Invalid_State', 'Read_Failed', 'Bundle_Oversized', 'Invalid_PEM',
+               'Invalid_Certificate', 'No_Certificates', 'Certificate_Limit', 'Allocation_Failed'}
 
 
 class Failure(Exception): pass
@@ -166,6 +169,7 @@ def stop(child):
 
 
 def native(args, state, action, deadline):
+    deadline = min(deadline, time.monotonic()+NATIVE_SECONDS)
     if binary_hash(Path(state['binary'])) != state['binary_sha256']:
         raise Failure('BINARY_CHANGED')
     # Native also rechecks this digest before parsing/loading credentials.
@@ -197,6 +201,7 @@ def native(args, state, action, deadline):
         if value['write_effect'] not in ('Unknown', 'Not_Sent', 'Response_Received'):
             raise Failure('NATIVE_RESULT_INVALID')
         if value['provider_kind'] not in PROVIDER_KINDS: raise Failure('NATIVE_RESULT_INVALID')
+        if value['trust_kind'] not in TRUST_KINDS: raise Failure('NATIVE_RESULT_INVALID')
         for name in ('schema', 'provider_status', 'requests', 'token_exchanges'):
             if type(value[name]) is not int: raise Failure('NATIVE_RESULT_INVALID')
         if value['schema'] != 1 or not 0 <= value['requests'] <= 24 or not 0 <= value['token_exchanges'] <= 24:
