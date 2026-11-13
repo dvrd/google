@@ -12,6 +12,7 @@ Place these sibling packages in a shared collection:
 - `http`, including `http/v1`
 - `ascii`
 - `websocket` (currently part of Surf's dependency closure)
+- `async` (currently required by Surf and the native QUIC transport)
 
 Use a matching Odin compiler and standard library containing native `core:crypto/tls`, `core:crypto/rsa` and `core:encoding/asn1`. Google calls Surf's native `execute` path and does not link libcurl. Redirects stay off, responses stay owned by Surf until Google destroys them, and an unknown write is never replayed. Async client integration is separate.
 

@@ -11,7 +11,7 @@ parser.add_argument('--odin', required=True, help='Compiler with its matching st
 args = parser.parse_args()
 compiler = str(pathlib.Path(args.odin).resolve())
 source = pathlib.Path(__file__).resolve().parents[2]
-packages = ('google', 'files', 'surf', 'http', 'ascii', 'websocket')
+packages = ('google', 'files', 'surf', 'http', 'ascii', 'websocket', 'async')
 with tempfile.TemporaryDirectory(prefix='google-standalone-') as directory:
     project = pathlib.Path(directory)
     collection = project / 'shared'
