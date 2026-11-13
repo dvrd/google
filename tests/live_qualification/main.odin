@@ -102,6 +102,11 @@ probe_trust_error :: proc(error: tls.Root_Error_Kind) -> Result {
   write_effect = .Not_Sent}
 }
 
+probe_permissions :: proc(allow_write: bool) -> string {
+ if allow_write {return google.SHEETS_SCOPE+" "+google.DRIVE_METADATA_SCOPE}
+ return google.SHEETS_READONLY_SCOPE+" "+google.DRIVE_METADATA_SCOPE
+}
+
 probe_live :: proc(scope: Scope, action: Action, run_id: string) -> Result {
  deadline := time.tick_add(time.tick_now(), 90*time.Second)
  roots: tls.Root_Pool
@@ -112,8 +117,7 @@ probe_live :: proc(scope: Scope, action: Action, run_id: string) -> Result {
  if loaded.kind != .None {return probe_trust_error(loaded.kind)}
  if roots.count == 0 {return probe_trust_error(.No_Certificates)}
  credentials: google.Credentials
- permissions := google.DRIVE_READONLY_SCOPE
- if scope.allow_write {permissions = google.SHEETS_SCOPE+" "+google.DRIVE_METADATA_SCOPE}
+ permissions := probe_permissions(scope.allow_write)
  error := google.credentials_service_account_file_scoped(&credentials,
   scope.credential_file, permissions)
  if error.kind != .None {return {schema = 1, reason = .Credential_Error}}

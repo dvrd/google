@@ -66,9 +66,10 @@ error JSON leaves the primary HTTP status/error intact. Transport failures keep
 Surf's exact typed cause and never trigger an internal replay. Applications must
 reconcile an ambiguous mutation before choosing any retry.
 
-`DRIVE_READONLY_SCOPE` and `DRIVE_METADATA_SCOPE` support least-privilege
-credentials. `credentials_set_scope` accepts a known Drive permission with an
-optional Sheets permission, rejecting unknown/duplicate/conflicting entries.
+`SHEETS_READONLY_SCOPE`, `DRIVE_READONLY_SCOPE` and `DRIVE_METADATA_SCOPE` support
+least-privilege credentials. `credentials_set_scope` accepts at most one known
+Drive permission and one Sheets permission (write or readonly), rejecting unknown,
+duplicate or conflicting entries. Single-service scopes remain supported.
 The caller chooses policy; permissions are never broadened automatically.
 `credentials_service_account_file_scoped` loads and selects a scope atomically,
 preserving the old credential on any failure and erasing temporary secrets.

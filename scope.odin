@@ -1,10 +1,12 @@
 package google
 
+SHEETS_READONLY_SCOPE :: "https://www.googleapis.com/auth/spreadsheets.readonly"
 DRIVE_READONLY_SCOPE :: "https://www.googleapis.com/auth/drive.readonly"
 DRIVE_METADATA_SCOPE :: "https://www.googleapis.com/auth/drive.metadata.readonly"
 
-// Accept one known Drive permission and optional Sheets permission. Duplicate,
-// unknown, empty or whitespace-padded scopes are never silently broadened.
+// Accept at most one known permission per service. Single-service scopes remain
+// valid; write and readonly permissions for the same service cannot be combined.
+// Duplicate, unknown, empty or whitespace-padded scopes are never broadened.
 credentials_scope_valid :: proc(scope: string) -> bool {
 	if len(scope) == 0 || len(scope) > 256 {return false}
 	mask: u8
@@ -15,6 +17,7 @@ credentials_scope_valid :: proc(scope: string) -> bool {
 		bit: u8
 		switch token {
 		case SHEETS_SCOPE: bit = 1
+		case SHEETS_READONLY_SCOPE: bit = 16
 		case DRIVE_SCOPE: bit = 2
 		case DRIVE_READONLY_SCOPE: bit = 4
 		case DRIVE_METADATA_SCOPE: bit = 8
@@ -24,8 +27,9 @@ credentials_scope_valid :: proc(scope: string) -> bool {
 		mask |= bit
 		start = end+1
 	}
-	drive := mask & 14
-	return drive == 0 || drive & (drive-1) == 0
+	drive, sheets := mask & 14, mask & 17
+	return (drive == 0 || drive & (drive-1) == 0) &&
+		(sheets == 0 || sheets & (sheets-1) == 0)
 }
 
 // Load and select permissions atomically. Both the old credential and its

@@ -143,14 +143,19 @@ google_least_privilege_scopes_are_exact_and_failure_preserves_owned_credentials 
 	testing.expect_value(t, google.credentials_refresh_token(&credentials,
 		"id", "secret", "refresh").kind, .None)
 	defer google.credentials_clear(&credentials)
-	for scope in ([4]string{google.DRIVE_READONLY_SCOPE, google.DRIVE_METADATA_SCOPE,
+	for scope in ([]string{google.DRIVE_READONLY_SCOPE, google.DRIVE_METADATA_SCOPE,
+		google.SHEETS_READONLY_SCOPE,
+		google.SHEETS_READONLY_SCOPE+" "+google.DRIVE_METADATA_SCOPE,
 		google.SHEETS_SCOPE+" "+google.DRIVE_METADATA_SCOPE, google.SHEETS_SCOPE}) {
 		testing.expect_value(t, google.credentials_set_scope(&credentials, scope).kind, .None)
 		testing.expect_value(t, credentials.scope, scope)
 	}
 	before := credentials.scope
-	for scope in ([5]string{"", "unexpected-scope", google.SHEETS_SCOPE+" "+google.SHEETS_SCOPE,
-		" "+google.SHEETS_SCOPE, google.DRIVE_SCOPE+" "+google.DRIVE_READONLY_SCOPE}) {
+	for scope in ([]string{"", "unexpected-scope", google.SHEETS_SCOPE+" "+google.SHEETS_SCOPE,
+		" "+google.SHEETS_SCOPE, google.DRIVE_SCOPE+" "+google.DRIVE_READONLY_SCOPE,
+		google.SHEETS_SCOPE+" "+google.SHEETS_READONLY_SCOPE,
+		google.SHEETS_READONLY_SCOPE+" "+google.SHEETS_SCOPE,
+		google.SHEETS_READONLY_SCOPE+" "+google.SHEETS_READONLY_SCOPE}) {
 		testing.expect_value(t, google.credentials_set_scope(&credentials, scope).kind,
 			.Invalid_Credentials)
 		testing.expect_value(t, credentials.scope, before)
@@ -193,30 +198,36 @@ google_scoped_file_load_is_atomic_and_signs_only_selected_permissions :: proc(t:
 	testing.expect_value(t, os.write_entire_file(filename, data), nil)
 	credentials: google.Credentials
 	defer google.credentials_clear(&credentials)
-	scope := google.SHEETS_SCOPE+" "+google.DRIVE_METADATA_SCOPE
-	testing.expect_value(t, google.credentials_service_account_file_scoped(&credentials,
-		filename, scope).kind, .None)
-	assertion, sign_error := google.service_assertion(&credentials, 1700000000)
-	if !testing.expect_value(t, sign_error.kind, .None) {return}
-	defer delete(assertion)
-	parts := strings.split(assertion, ".")
-	defer delete(parts)
-	claims, decode_error := base64.decode(parts[1], base64.DEC_URL_TABLE, options = {.No_Padding})
-	if !testing.expect_value(t, decode_error, nil) {return}
-	defer delete(claims)
-	value, parse_error := google.decode_json(claims)
-	if !testing.expect_value(t, parse_error, .None) {return}
-	defer json.destroy_value(value)
-	object, object_ok := value.(json.Object)
-	if !testing.expect(t, object_ok) {return}
-	actual, _ := object["scope"].(json.String)
-	testing.expect_value(t, string(actual), scope)
-	before := credentials.client_email
-	failure := google.credentials_service_account_file_scoped(&credentials,
-		"/nonexistent/google-test-no-io", "invalid")
-	testing.expect_value(t, failure.kind, .Invalid_Credentials)
-	testing.expect_value(t, credentials.client_email, before)
-	testing.expect_value(t, credentials.scope, scope)
+	for scope in ([]string{google.SHEETS_READONLY_SCOPE+" "+google.DRIVE_METADATA_SCOPE,
+		google.SHEETS_SCOPE+" "+google.DRIVE_METADATA_SCOPE}) {
+		testing.expect_value(t, google.credentials_service_account_file_scoped(&credentials,
+			filename, scope).kind, .None)
+		// A conflicting request must preserve the exact already-selected JWT scope.
+		testing.expect_value(t, google.credentials_set_scope(&credentials,
+			google.SHEETS_SCOPE+" "+google.SHEETS_READONLY_SCOPE).kind, .Invalid_Credentials)
+		testing.expect_value(t, credentials.scope, scope)
+		assertion, sign_error := google.service_assertion(&credentials, 1700000000)
+		if !testing.expect_value(t, sign_error.kind, .None) {return}
+		defer delete(assertion)
+		parts := strings.split(assertion, ".")
+		defer delete(parts)
+		claims, decode_error := base64.decode(parts[1], base64.DEC_URL_TABLE, options = {.No_Padding})
+		if !testing.expect_value(t, decode_error, nil) {return}
+		defer delete(claims)
+		value, parse_error := google.decode_json(claims)
+		if !testing.expect_value(t, parse_error, .None) {return}
+		defer json.destroy_value(value)
+		object, object_ok := value.(json.Object)
+		if !testing.expect(t, object_ok) {return}
+		actual, _ := object["scope"].(json.String)
+		testing.expect_value(t, string(actual), scope)
+		before := credentials.client_email
+		failure := google.credentials_service_account_file_scoped(&credentials,
+			"/nonexistent/google-test-no-io", "invalid")
+		testing.expect_value(t, failure.kind, .Invalid_Credentials)
+		testing.expect_value(t, credentials.client_email, before)
+		testing.expect_value(t, credentials.scope, scope)
+	}
 }
 
 Quota_Work :: struct {gate: ^google.Quota_Gate, start: i64, failed: bool}

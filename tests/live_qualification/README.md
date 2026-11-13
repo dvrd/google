@@ -51,8 +51,16 @@ python3 google/tests/live_qualification/run.py run \
   --scope "$PRIVATE_SCOPE" --state-dir "$PRIVATE_STATE" --live
 ```
 
-Default read-only qualification uses Drive readonly permission, which Google
-also permits for Sheets value GETs ([official scope reference](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.values/get)).
+Default read-only qualification requests exactly Sheets readonly plus Drive
+metadata readonly. Google permits
+[Sheets value GETs](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.values/get)
+with `spreadsheets.readonly`, and
+[Drive metadata GETs](https://developers.google.com/workspace/drive/api/reference/rest/v3/files/get)
+with `drive.metadata.readonly`. This avoids the additional Drive content-download
+access of `drive.readonly` documented in the
+[Drive scope reference](https://developers.google.com/workspace/drive/api/guides/api-specific-auth).
+Sheets scopes still cover accessible spreadsheet files, rather than a single
+range; the probe's existing resource and route guards remain necessary.
 It verifies folder/spreadsheet identity and parentage, the reserved tab/range,
 token-cache reuse and controlled local cache expiry against real OAuth. It
 shortens only the cached expiry metadata to real UTC +61 seconds, verifies a cache

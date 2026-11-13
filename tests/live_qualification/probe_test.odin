@@ -294,3 +294,10 @@ read_expiry_gate_rejects_stalled_time_and_failed_exchange_without_write :: proc(
   testing.expect_value(t, fixture.waits, 1)
  }
 }
+
+@(test)
+probe_permissions_select_exact_readonly_or_write_pairs :: proc(t: ^testing.T) {
+ testing.expect_value(t, probe_permissions(false),
+  google.SHEETS_READONLY_SCOPE+" "+google.DRIVE_METADATA_SCOPE)
+ testing.expect_value(t, probe_permissions(true), google.SHEETS_SCOPE+" "+google.DRIVE_METADATA_SCOPE)
+}
