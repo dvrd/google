@@ -1,9 +1,0 @@
-{
-  "expected_denial": true,
-  "provider_kind": "Forbidden",
-  "status": 403,
-  "mutation": false,
-  "exit_code": 0,
-  "binary_sha256": "63c970fb3e5e95274d68c9d1b5443708443d64afe93d6abfd004af39b6a5f8ad",
-  "scope": "Drive metadata readonly attempting Sheets values GET on dedicated owned scratch Sheet; no writes"
-}

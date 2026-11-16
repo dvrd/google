@@ -1,7 +1,6 @@
 package google
 
 import ascii "../ascii"
-
 import http "../http"
 import network_client "../surf"
 import "base:runtime"
@@ -13,6 +12,9 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:time"
+import "core:strconv"
+import "core:math"
+import "core:sync"
 
 TOKEN_URL :: "https://oauth2.googleapis.com/token"
 SHEETS_SCOPE :: "https://www.googleapis.com/auth/spreadsheets"
@@ -367,4 +369,198 @@ url_component :: proc(text: string) -> string {
 	}
 
 	return strings.clone(cast(string)buffer[:at])
+}
+
+// core:encoding/json validates a single value but does not require EOF. API
+// responses, credential files and persisted records require exactly one JSON value.
+decode_json :: proc(data: []u8) -> (json.Value, json.Error) {
+	if !json.is_valid(data, .JSON, true) {
+		return json.Null(nil), .Unexpected_Token
+	}
+
+	// The installed core parser discards strconv's success flags for numbers.
+	// Validate numeric tokens before parsing, including nested values. Using
+	// the same tokenizer keeps escaped strings and exponent syntax intact.
+	tokens := json.make_tokenizer(cast(string)data, .JSON, true)
+	previous: json.Token_Kind
+	for {
+		token, token_error := json.get_token(&tokens)
+		if token.kind == .EOF &&
+		   (token_error == .None || token_error == .EOF) {
+			break
+		}
+
+		if token_error != .None {
+			return json.Null(nil), token_error
+		}
+
+		// Core accepts a comma immediately before an object/array close even
+		// in .JSON mode. API and credential documents require strict JSON.
+		if previous == .Comma && (token.kind == .Close_Brace || token.kind == .Close_Bracket) {
+			return json.Null(nil), .Unexpected_Token
+		}
+		previous = token.kind
+
+		#partial switch token.kind {
+		case .Integer:
+			_, valid := strconv.parse_i64(token.text)
+			if !valid {
+				return json.Null(nil), .Invalid_Number
+			}
+
+		case .Float:
+			value, valid := strconv.parse_f64(token.text)
+			if !valid || math.is_inf(value) || math.is_nan(value) {
+				return json.Null(nil), .Invalid_Number
+			}
+
+		case .Infinity, .NaN:
+			return json.Null(nil), .Invalid_Number
+		}
+	}
+
+	parser := json.make_parser(data, .JSON, true)
+	value, err := json.parse_value(&parser)
+	if err != .None {
+		return value, err
+	}
+
+	if parser.curr_token.kind != .EOF {
+		json.destroy_value(value)
+		return json.Null(nil), .Unexpected_Token
+	}
+
+	return value, .None
+}
+
+Quota_Target :: enum {Sheets, All}
+
+// The caller owns this stable cell and chooses the cooldown policy. A gate does
+// not serialize Client's token cache, schedule retries, or retain request data.
+Quota_Gate :: struct {
+	mutex: sync.Mutex,
+	until_s: i64,
+	cooldown_s: i64,
+}
+
+quota_gate_init :: proc(gate: ^Quota_Gate, cooldown_s: i64) -> Error {
+	if gate == nil || cooldown_s < 1 || cooldown_s > 86400 {return {kind = .Invalid_Config}}
+	sync.mutex_lock(&gate.mutex)
+	defer sync.mutex_unlock(&gate.mutex)
+	if gate.cooldown_s != 0 {return {kind = .Invalid_Config}}
+	gate.cooldown_s = cooldown_s
+	return {}
+}
+
+quota_gate_blocked :: proc(gate: ^Quota_Gate, now_s: i64) -> bool {
+	if gate == nil || now_s < 0 {return false}
+	sync.mutex_lock(&gate.mutex)
+	defer sync.mutex_unlock(&gate.mutex)
+	return now_s < gate.until_s
+}
+
+quota_gate_mark :: proc(gate: ^Quota_Gate, now_s: i64) -> Error {
+	if gate == nil {return {kind = .Invalid_Config}}
+	if now_s < 0 {return {kind = .Invalid_Time}}
+	sync.mutex_lock(&gate.mutex)
+	defer sync.mutex_unlock(&gate.mutex)
+	if gate.cooldown_s < 1 || gate.cooldown_s > 86400 {return {kind = .Invalid_Config}}
+	until := max(i64)
+	if now_s <= max(i64)-gate.cooldown_s {until = now_s+gate.cooldown_s}
+	gate.until_s = max(gate.until_s, until)
+	return {}
+}
+
+quota_client_gate :: proc(client: ^Client) -> ^Quota_Gate {
+	if client == nil {return nil}
+	return client.quota_gate
+}
+
+quota_request_check :: proc(client: ^Client, url: string, now: i64) -> Error {
+	if now < 0 || now > max(i64)-86400 {return {kind = .Invalid_Time}}
+	if client == nil {return {kind = .Invalid_Config}}
+	if client.quota_target != .Sheets && client.quota_target != .All {
+		return {kind = .Invalid_Config}
+	}
+	gate := client.quota_gate
+	if gate == nil {return {}}
+	sync.mutex_lock(&gate.mutex)
+	defer sync.mutex_unlock(&gate.mutex)
+	if gate.cooldown_s < 1 || gate.cooldown_s > 86400 {return {kind = .Invalid_Config}}
+	applies := client.quota_target == .All || strings.has_prefix(url, SHEETS_URL)
+	if applies && now < gate.until_s {return {kind = .Rate_Limited, status = 429}}
+	return {}
+}
+
+quota_response_error :: proc(client: ^Client, status: int, body: []u8,
+	now: i64, started: time.Tick,
+) -> Error {
+	error := status_error(status)
+	error.retry_hint = retry_response_hint(body)
+	gate := quota_client_gate(client)
+	// Provider observations share the gate; target selects admissions, not evidence.
+	if gate != nil && error.retry_hint == .Quota &&
+	   now >= 0 && now <= max(i64)-86400 {
+		elapsed := clamp(i64(time.tick_since(started)/time.Second), 0, 86400)
+		mark_error := quota_gate_mark(gate, now+elapsed)
+		if mark_error.kind == .None {error.kind = .Rate_Limited}
+	}
+	return error
+}
+
+Retry_Hint :: enum {None, Transient, Quota}
+MAX_ERROR_BODY_BYTES :: 65536
+MAX_ERROR_JSON_DEPTH :: 16
+
+// Hints classify provider evidence; callers decide whether an operation is safe
+// to retry. A hint never authorizes replay of an ambiguous mutation.
+retry_message_hint :: proc(message: string) -> Retry_Hint {
+	if len(message) > MAX_ERROR_BODY_BYTES {return .None}
+	lower: [MAX_ERROR_BODY_BYTES]u8
+	for byte, index in transmute([]u8)message {
+		lower[index] = byte
+		if byte >= 'A' && byte <= 'Z' {lower[index] += 'a'-'A'}
+	}
+	text := string(lower[:len(message)])
+	if strings.contains(text, "exhausted") || strings.contains(text, "quota") {return .Quota}
+	for marker in ([]string{"internal error", "backend error", "currently unavailable",
+		"rate limit", "timeout", "timedout", "time out", "timed out"}) {
+		if strings.contains(text, marker) {return .Transient}
+	}
+	return .None
+}
+
+quota_error_depth_valid :: proc(body: []u8) -> bool {
+	if len(body) == 0 || len(body) > MAX_ERROR_BODY_BYTES {return false}
+	tokens := json.make_tokenizer(string(body), .JSON, true)
+	depth := 0
+	for _ in 0..=len(body) {
+		token, error := json.get_token(&tokens)
+		if token.kind == .EOF {return depth == 0 && (error == .None || error == .EOF)}
+		if error != .None {return false}
+		#partial switch token.kind {
+		case .Open_Brace, .Open_Bracket: depth += 1
+		case .Close_Brace, .Close_Bracket: depth -= 1
+		}
+		if depth < 0 || depth > MAX_ERROR_JSON_DEPTH {return false}
+	}
+	return false
+}
+
+retry_response_hint :: proc(body: []u8) -> Retry_Hint {
+	if !quota_error_depth_valid(body) {return .None}
+	value, error := decode_json(body)
+	defer json.destroy_value(value)
+	if error != .None {return .None}
+	object, valid := value.(json.Object)
+	if !valid {return .None}
+	detail, valid_detail := object["error"].(json.Object)
+	if !valid_detail {return .None}
+	message, valid_message := detail["message"].(json.String)
+	if !valid_message {return .None}
+	return retry_message_hint(string(message))
+}
+
+quota_response :: proc(body: []u8) -> bool {
+	return retry_response_hint(body) == .Quota
 }
