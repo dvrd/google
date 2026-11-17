@@ -59,6 +59,100 @@ drive_files_list :: proc(client: ^Client, query: string, now: i64, page_token :=
 	return document, {}
 }
 
+DRIVE_FILE_FIELDS_BYTES_MAX :: 512
+DRIVE_EXPORT_MIME_BYTES_MAX :: 128
+
+// Like drive_files_list, with the caller's page size and file fields: a Drive
+// files(...) selector of at most DRIVE_FILE_FIELDS_BYTES_MAX bytes of
+// [A-Za-z0-9,_]. Returns owned JSON, including nextPageToken.
+drive_files_list_fields :: proc(
+	client: ^Client,
+	query, file_fields: string,
+	page_size: int,
+	now: i64,
+	page_token := "",
+) -> (
+	Document,
+	Error,
+) {
+	if !drive_file_fields_valid(file_fields) || page_size < 1 || page_size > DRIVE_PAGE_FILES_MAX {
+		return {}, {kind = .Invalid_Request}
+	}
+
+	suffix := fmt.aprintf(
+		"&pageSize=%d&supportsAllDrives=true&includeItemsFromAllDrives=true" +
+		"&fields=nextPageToken,incompleteSearch,files(%s)",
+		page_size,
+		file_fields,
+	)
+	defer delete(suffix)
+	url, url_error := drive_list_url(query, page_token, suffix)
+
+	if url_error.kind != .None {
+		return {}, url_error
+	}
+
+	defer delete(url)
+	document, error := google_request(client, {method = .GET, url = string(url)}, now)
+
+	if error.kind != .None {
+		return document, error
+	}
+
+	if page_error := drive_files_page_validate(&document, page_token); page_error.kind != .None {
+		document_destroy(&document)
+		return {}, page_error
+	}
+
+	return document, {}
+}
+
+drive_file_fields_valid :: proc(file_fields: string) -> bool {
+	if len(file_fields) == 0 || len(file_fields) > DRIVE_FILE_FIELDS_BYTES_MAX {
+		return false
+	}
+
+	for c in transmute([]u8)file_fields {
+		if !is_alphanumeric(c) && c != ',' && c != '_' {
+			return false
+		}
+	}
+
+	return true
+}
+
+// Exports a Google-native file (Docs, Sheets, Slides, Drawings) as export_mime, a
+// lowercase media type such as "application/pdf". Owns the returned HTTP
+// response; Drive refuses exports above its own size limit.
+drive_file_export :: proc(client: ^Client, file_id, export_mime: string, now: i64) -> (network_client.Response, Error) {
+	if !spreadsheet_id_valid(file_id) || !drive_export_mime_valid(export_mime) {
+		return {}, {kind = .Invalid_Request}
+	}
+
+	encoded, allocated := strings.replace_all(export_mime, "/", "%2F")
+	defer if allocated {
+		delete(encoded)
+	}
+	url := fmt.aprintf("%s/%s/export?mimeType=%s", DRIVE_FILES_URL, file_id, encoded)
+	defer delete(url)
+
+	return authenticated_request(client, {method = .GET, url = url}, now)
+}
+
+drive_export_mime_valid :: proc(export_mime: string) -> bool {
+	if len(export_mime) == 0 || len(export_mime) > DRIVE_EXPORT_MIME_BYTES_MAX {
+		return false
+	}
+
+	for c in transmute([]u8)export_mime {
+		if !is_lower(c) && !is_digit(c) && c != '.' && c != '-' && c != '/' {
+			return false
+		}
+	}
+
+	return true
+}
+
 drive_file_get :: proc(client: ^Client, file_id: string, now: i64) -> (Document, Error) {
 	if !spreadsheet_id_valid(file_id) {
 		return {}, {kind = .Invalid_Request}
@@ -609,18 +703,23 @@ drive_public_reader_create :: proc(client: ^Client, file_id: string, now: i64) -
 	return {}
 }
 
+DRIVE_LIST_DEFAULT_SUFFIX ::
+	"&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true&" +
+	"fields=nextPageToken,incompleteSearch," +
+	"files(id,name,mimeType,parents,webViewLink,appProperties,trashed)"
+DRIVE_LIST_SUFFIX_BYTES_MAX :: 1024
+
 // Bounded listing construction retains the whole allocation until request return.
-drive_list_url :: proc(query, token: string) -> ([]u8, Error) {
-	if len(query) > DRIVE_QUERY_BYTES_MAX || len(token) > DRIVE_PAGE_TOKEN_BYTES_MAX {
+// suffix is the trusted, already encoded query string after the page token.
+drive_list_url :: proc(query, token: string, suffix := DRIVE_LIST_DEFAULT_SUFFIX) -> ([]u8, Error) {
+	if len(query) > DRIVE_QUERY_BYTES_MAX ||
+	   len(token) > DRIVE_PAGE_TOKEN_BYTES_MAX ||
+	   len(suffix) > DRIVE_LIST_SUFFIX_BYTES_MAX {
 		return nil, {kind = .Invalid_Request}
 	}
 
 	prefix := DRIVE_FILES_URL + "?q="
 	middle := "&pageToken="
-	suffix :=
-		"&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true&" +
-		"fields=nextPageToken,incompleteSearch," +
-		"files(id,name,mimeType,parents,webViewLink,appProperties,trashed)"
 	size := len(prefix) + url_component_size(query) + len(middle) + url_component_size(token) + len(suffix)
 	storage, allocation_error := make([]u8, size)
 

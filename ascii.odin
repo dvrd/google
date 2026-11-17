@@ -23,3 +23,7 @@ is_alphanumeric :: proc(c: $T) -> bool where T == u8 || T == rune {
 is_upper :: proc(c: $T) -> bool where T == u8 || T == rune {
 	return c >= 'A' && c <= 'Z'
 }
+
+is_lower :: proc(c: $T) -> bool where T == u8 || T == rune {
+	return c >= 'a' && c <= 'z'
+}

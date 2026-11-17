@@ -55,6 +55,28 @@ HTTP_Execute :: proc(
 	network_client.HTTP_Error,
 )
 
+// Optional process-wide observer of Google API requests for application
+// metrics. It is called once per authenticated_request that passed the quota
+// check, with the tick taken before the access token was obtained and whether
+// the request completed with a 2xx response. It runs on the requesting thread
+// and must not block.
+Request_Observer :: #type proc(started: time.Tick, ok: bool)
+
+request_observer: Request_Observer
+
+// Installs the request observer; nil removes it. Install it before requests start.
+request_observer_set :: proc(observer: Request_Observer) {
+	sync.atomic_store(&request_observer, observer)
+}
+
+request_observe :: proc(started: time.Tick, ok: bool) {
+	observer := sync.atomic_load(&request_observer)
+
+	if observer != nil {
+		observer(started, ok)
+	}
+}
+
 Client :: struct {
 	// Optional shared gate. Its address must remain stable through client use.
 	quota_gate:      ^Quota_Gate,
@@ -261,6 +283,8 @@ authenticated_request :: proc(client: ^Client, request: http.Request, now: i64) 
 	}
 
 	started := time.tick_now()
+	succeeded := false
+	defer request_observe(started, succeeded)
 	token, ae := access_token(client, now)
 
 	if ae.kind != .None {
@@ -318,6 +342,8 @@ authenticated_request :: proc(client: ^Client, request: http.Request, now: i64) 
 		network_client.response_destroy(&response)
 		return {}, err
 	}
+
+	succeeded = true
 
 	return response, {}
 }
