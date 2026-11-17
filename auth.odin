@@ -335,10 +335,8 @@ service_key_import_checked :: proc(
 // Scope changes require a separate/cleared client token cache. Existing Sheets
 // callers keep their default; Drive providers request only their explicit scope.
 credentials_set_scope :: proc(credentials: ^Credentials, scope: string) -> Error {
-	if credentials == nil || credentials.allocator.procedure == nil {
-		return {kind = .Invalid_Credentials}
-	}
-	if !credentials_scope_valid(scope) {
+	if credentials == nil || credentials.allocator.procedure == nil ||
+	   !credentials_scope_valid(scope) {
 		return {kind = .Invalid_Credentials}
 	}
 	owned, allocation_error := strings.clone(scope, credentials.allocator)

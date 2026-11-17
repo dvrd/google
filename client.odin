@@ -105,7 +105,7 @@ access_token :: proc(client: ^Client, now: i64) -> (string, Error) {
 		return "", {kind = .Invalid_Config}
 	}
 
-	if now < 0 || now > max(i64) - 86400 {
+	if !now_valid(now) {
 		return "", {kind = .Invalid_Time}
 	}
 
@@ -116,7 +116,8 @@ access_token :: proc(client: ^Client, now: i64) -> (string, Error) {
 	body, body_error := access_token_body(client.credentials, now)
 	if body_error.kind != .None {return "", body_error}
 	defer {
-		crypto.zero_explicit(raw_data(body), len(body)); delete(body)
+		crypto.zero_explicit(raw_data(body), len(body))
+		delete(body)
 	}
 	response, he := client_http(
 		client,
@@ -137,10 +138,8 @@ access_token :: proc(client: ^Client, now: i64) -> (string, Error) {
 	}
 
 	defer {
-		crypto.zero_explicit(
-			raw_data(response.body),
-			len(response.body),
-		); network_client.response_destroy(&response)
+		crypto.zero_explicit(raw_data(response.body), len(response.body))
+		network_client.response_destroy(&response)
 	}
 	if response.status != 200 {
 		return "", status_error(response.status)
@@ -277,7 +276,10 @@ authenticated_request :: proc(
 	}
 	authorization, allocation_error := make([]u8, 7+len(token))
 	if allocation_error != nil {return {}, google_allocation_error(.Not_Sent, 0)}
-	defer {crypto.zero_explicit(raw_data(authorization), len(authorization)); delete(authorization)}
+	defer {
+		crypto.zero_explicit(raw_data(authorization), len(authorization))
+		delete(authorization)
+	}
 	copy(authorization[:7], "Bearer ")
 	copy(authorization[7:], token)
 	headers, headers_error := make([]http.Header, len(request.headers)+1)
@@ -336,6 +338,12 @@ status_error :: proc(status: int) -> Error {
 		kind = .Rate_Limited
 	}
 	return {kind = kind, status = status}
+}
+
+// now is epoch seconds, leaving room for the longest token lifetime.
+@(private)
+now_valid :: proc(now: i64) -> bool {
+	return now >= 0 && now <= max(i64) - 86400
 }
 
 bearer_valid :: proc(token: string) -> bool {
@@ -490,7 +498,9 @@ quota_gate_mark :: proc(gate: ^Quota_Gate, now_s: i64) -> Error {
 }
 
 quota_request_check :: proc(client: ^Client, url: string, now: i64) -> Error {
-	if now < 0 || now > max(i64)-86400 {return {kind = .Invalid_Time}}
+	if !now_valid(now) {
+		return {kind = .Invalid_Time}
+	}
 	if client == nil {return {kind = .Invalid_Config}}
 	if client.quota_target != .Sheets && client.quota_target != .All {
 		return {kind = .Invalid_Config}
@@ -512,8 +522,7 @@ quota_response_error :: proc(client: ^Client, status: int, body: []u8,
 	error.retry_hint = retry_response_hint(body)
 	gate := client.quota_gate if client != nil else nil
 	// Provider observations share the gate; target selects admissions, not evidence.
-	if gate != nil && error.retry_hint == .Quota &&
-	   now >= 0 && now <= max(i64)-86400 {
+	if gate != nil && error.retry_hint == .Quota && now_valid(now) {
 		elapsed := clamp(i64(time.tick_since(started)/time.Second), 0, 86400)
 		mark_error := quota_gate_mark(gate, now+elapsed)
 		if mark_error.kind == .None {error.kind = .Rate_Limited}
@@ -529,7 +538,7 @@ MAX_ERROR_JSON_DEPTH :: 16
 // to retry. A hint never authorizes replay of an ambiguous mutation.
 retry_message_hint :: proc(message: string) -> Retry_Hint {
 	if len(message) > MAX_ERROR_BODY_BYTES {return .None}
-	lower: [MAX_ERROR_BODY_BYTES]u8
+	lower: [MAX_ERROR_BODY_BYTES]u8 = ---
 	for byte, index in transmute([]u8)message {
 		lower[index] = byte
 		if is_upper(byte) {lower[index] += 'a'-'A'}

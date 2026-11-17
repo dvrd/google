@@ -10,6 +10,10 @@ import "core:unicode/utf8"
 
 SHEETS_URL :: "https://sheets.googleapis.com/v4/spreadsheets/"
 
+// url_component of "spreadsheetId,sheets(properties(sheetId,title,gridProperties))".
+@(private)
+SHEETS_METADATA_FIELDS :: "spreadsheetId%2Csheets%28properties%28sheetId%2Ctitle%2CgridProperties%29%29"
+
 @(private, rodata)
 JSON_HEADERS := []http.Header{{"Content-Type", "application/json"}}
 
@@ -278,10 +282,11 @@ sheets_write_result_decode :: proc(
 			{"totalUpdatedCells", &result.updated_cells},
 			{"totalUpdatedSheets", &result.updated_sheets},
 		}) {
+		// Protobuf JSON omits zero counters.
 		value, present := object[pair.name]
 		if !present {
 			continue
-		} // Protobuf JSON omits zero counters.
+		}
 
 		count, count_ok := value.(json.Integer)
 		if !count_ok || count < 0 {
@@ -290,12 +295,8 @@ sheets_write_result_decode :: proc(
 
 		pair.value^ = count
 	}
-	if id, present := object["spreadsheetId"]; present {
-		returned_id, id_ok := id.(json.String)
-		if !id_ok || returned_id != spreadsheet_id {
-			return {}, {kind = .Invalid_Response}
-		}
-	} else {
+	returned_id, id_ok := object["spreadsheetId"].(json.String)
+	if !id_ok || returned_id != spreadsheet_id {
 		return {}, {kind = .Invalid_Response}
 	}
 
@@ -314,15 +315,11 @@ sheets_metadata :: proc(
 		return {}, {kind = .Invalid_Request}
 	}
 
-	fields := url_component(
-		"spreadsheetId,sheets(properties(sheetId,title,gridProperties))",
-	)
-	defer delete(fields)
 	url := fmt.aprintf(
 		"%s%s?includeGridData=false&fields=%s",
 		SHEETS_URL,
 		spreadsheet_id,
-		fields,
+		SHEETS_METADATA_FIELDS,
 	)
 	defer delete(url)
 	return sheets_request(client, {method = .GET, url = url}, now)
@@ -409,10 +406,19 @@ sheets_request :: proc(
 	}
 
 	defer network_client.response_destroy(&response)
+	return response_document(response)
+}
+
+// The body must be exactly one JSON object; the Document owns the parsed tree.
+@(private)
+response_document :: proc(response: network_client.Response) -> (Document, Error) {
 	value, je := decode_json(response.body)
 	if je != .None {
 		json.destroy_value(value)
-		if je == .Out_Of_Memory {return {}, google_allocation_error(.Response_Received, response.status)}
+		if je == .Out_Of_Memory {
+			return {}, google_allocation_error(.Response_Received, response.status)
+		}
+
 		return {}, {kind = .Invalid_Response, status = response.status}
 	}
 
@@ -512,7 +518,10 @@ column_letters :: proc(number: int) -> string {
 	buffer: [16]u8
 	at, n := len(buffer), number
 	for n > 0 {
-		n -= 1; at -= 1; buffer[at] = 'A' + cast(u8)(n % 26); n /= 26
+		n -= 1
+		at -= 1
+		buffer[at] = 'A' + cast(u8)(n % 26)
+		n /= 26
 	}
 	return strings.clone(cast(string)buffer[at:])
 }

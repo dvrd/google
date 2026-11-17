@@ -167,21 +167,14 @@ drive_file_upload :: proc(
 	}
 
 	defer delete(encoded)
-	boundary := "bot_mesa_drive_multipart_boundary"
+	boundary := strings.clone("bot_mesa_drive_multipart_boundary")
+	defer delete(boundary)
 	// Prevent uploaded bytes from terminating a MIME part, including PDFs.
 	for strings.contains(cast(string)content, boundary) ||
 	    strings.contains(cast(string)encoded, boundary) {
 		grown := fmt.aprintf("%s_", boundary)
-		if boundary != "bot_mesa_drive_multipart_boundary" {
-			delete(boundary)
-		}
-
+		delete(boundary)
 		boundary = grown
-	}
-	defer {
-		if boundary != "bot_mesa_drive_multipart_boundary" {
-			delete(boundary)
-		}
 	}
 	body := fmt.aprintf(
 		"--%s\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n%s\r\n" +
@@ -381,10 +374,20 @@ drive_operation_lookup :: proc(
 			return {}, false, {kind = .Invalid_Response}
 		}
 
-		selection_error := drive_operation_select(files, &found_id)
-		if selection_error.kind != .None {
-			document_destroy(&document)
-			return {}, false, selection_error
+		for file in files {
+			entry, is_object := file.(json.Object)
+			id, is_id := entry["id"].(string)
+			if !is_object || !is_id || !spreadsheet_id_valid(id) || found_id != "" {
+				document_destroy(&document)
+				return {}, false, {kind = .Invalid_Response}
+			}
+
+			owned, allocation_error := strings.clone(id)
+			if allocation_error != nil {
+				document_destroy(&document)
+				return {}, false, {kind = .Allocation_Failed}
+			}
+			found_id = owned
 		}
 		next, _ := object["nextPageToken"].(string)
 		if next == "" {
@@ -412,25 +415,6 @@ drive_operation_lookup :: proc(
 	}
 	return {}, false, {kind = .Invalid_Response}
 }
-
-drive_operation_select :: proc(files: json.Array, found_id: ^string) -> Error {
-	for file in files {
-		entry, is_object := file.(json.Object)
-		id, is_id := entry["id"].(string)
-		if !is_object ||
-		   !is_id ||
-		   !spreadsheet_id_valid(id) ||
-		   found_id^ != "" {
-			return {kind = .Invalid_Response}
-		}
-
-		owned, allocation_error := strings.clone(id)
-		if allocation_error != nil {return {kind = .Allocation_Failed}}
-		found_id^ = owned
-	}
-	return {}
-}
-
 // Google document conversion/OCR is asynchronous; an empty export is retried
 // by the durable auxiliary worker rather than uploading the image again.
 drive_document_export_text :: proc(
@@ -468,12 +452,24 @@ drive_files_page_validate :: proc(document: ^Document, current_token: string) ->
 		incomplete, valid := value.(json.Boolean)
 		if !valid || incomplete {return {kind = .Invalid_Response}}
 	}
-	if value, present := object["nextPageToken"]; present {
-		next, valid := value.(json.String)
-		if !valid || len(next) > DRIVE_PAGE_TOKEN_BYTES_MAX ||
-		   (next != "" && string(next) == current_token) {return {kind = .Invalid_Response}}
+	next, next_valid := page_token_next(object)
+	if !next_valid || (next != "" && next == current_token) {
+		return {kind = .Invalid_Response}
 	}
+
 	return {}
+}
+
+// An absent nextPageToken is empty; a present one must be a bounded string.
+@(private)
+page_token_next :: proc(object: json.Object) -> (next: string, valid: bool) {
+	value, present := object["nextPageToken"]
+	if !present {
+		return "", true
+	}
+
+	text, is_string := value.(json.String)
+	return string(text), is_string && len(text) <= DRIVE_PAGE_TOKEN_BYTES_MAX
 }
 
 drive_public_reader_page :: proc(document: ^Document) -> (bool, string, Error) {
@@ -496,12 +492,12 @@ drive_public_reader_page :: proc(document: ^Document) -> (bool, string, Error) {
 		   (has_deleted && !deleted_valid) {return false, "", {kind = .Invalid_Response}}
 		if !deleted && kind == "anyone" && role == "reader" {present = true}
 	}
-	next, next_valid := object["nextPageToken"].(json.String)
-	_, has_next := object["nextPageToken"]
-	if has_next && (!next_valid || len(next) > DRIVE_PAGE_TOKEN_BYTES_MAX) {
+	next, next_valid := page_token_next(object)
+	if !next_valid {
 		return false, "", {kind = .Invalid_Response}
 	}
-	return present, string(next), {}
+
+	return present, next, {}
 }
 
 // URL backing is exact-sized and owned; the opaque continuation token is
@@ -518,7 +514,8 @@ drive_permission_url :: proc(file_id, token: string, create: bool) -> ([]u8, Err
 		len(DRIVE_FILES_URL)+1+len(file_id)+len(suffix)+encoded_size)
 	if allocation_error != nil {return nil, google_allocation_error(.Not_Sent, 0)}
 	at := copy(storage, DRIVE_FILES_URL)
-	storage[at] = '/'; at += 1
+	storage[at] = '/'
+	at += 1
 	at += copy(storage[at:], file_id)
 	at += copy(storage[at:], suffix)
 	at += url_component_write(storage[at:], token)
@@ -541,19 +538,11 @@ drive_permission_request :: proc(client: ^Client, file_id, token: string,
 	response, error := authenticated_request(client, request, now)
 	if error.kind != .None {return {}, 0, error}
 	defer network_client.response_destroy(&response)
-	// Reuse the allocation-free 64KiB/16-level JSON structure preflight.
 	if !quota_error_depth_valid(response.body) {
 		return {}, response.status, {kind = .Invalid_Response, status = response.status}
 	}
-	value, parse_error := decode_json(response.body)
-	if parse_error != .None {
-		json.destroy_value(value)
-		if parse_error == .Out_Of_Memory {
-			return {}, response.status, google_allocation_error(.Response_Received, response.status)
-		}
-		return {}, response.status, {kind = .Invalid_Response, status = response.status}
-	}
-	return {value = value, allocator = context.allocator}, response.status, {}
+	document, document_error := response_document(response)
+	return document, response.status, document_error
 }
 
 // At most sixteen GETs; a page that cannot establish absence fails closed.
