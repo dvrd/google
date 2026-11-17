@@ -456,3 +456,15 @@ google_shared_quota_observations_preserve_targeted_admission_policy :: proc(t: ^
 	testing.expect_value(t, drive_blocked.kind, .Rate_Limited)
 	testing.expect_value(t, peer.calls, 2)
 }
+
+@(test)
+quota_client_gate_returns_the_shared_gate_and_tolerates_a_nil_client :: proc(t: ^testing.T) {
+	gate: google.Quota_Gate
+	client := google.Client {
+		quota_gate = &gate,
+	}
+	other: google.Client
+	testing.expect(t, google.quota_client_gate(&client) == &gate)
+	testing.expect(t, google.quota_client_gate(&other) == nil)
+	testing.expect(t, google.quota_client_gate(nil) == nil)
+}

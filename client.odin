@@ -532,6 +532,15 @@ quota_gate_init :: proc(gate: ^Quota_Gate, cooldown_s: i64) -> Error {
 	return {}
 }
 
+// The gate a client shares with its peers; nil for a nil client or no gate.
+quota_client_gate :: proc(client: ^Client) -> ^Quota_Gate {
+	if client == nil {
+		return nil
+	}
+
+	return client.quota_gate
+}
+
 quota_gate_blocked :: proc(gate: ^Quota_Gate, now_s: i64) -> bool {
 	if gate == nil || now_s < 0 {
 		return false
