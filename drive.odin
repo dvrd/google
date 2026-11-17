@@ -45,7 +45,7 @@ drive_files_list :: proc(client: ^Client, query: string, now: i64, page_token :=
 	}
 
 	defer delete(url)
-	document, error := sheets_request(client, {method = .GET, url = string(url)}, now)
+	document, error := google_request(client, {method = .GET, url = string(url)}, now)
 
 	if error.kind != .None {
 		return document, error
@@ -71,7 +71,7 @@ drive_file_get :: proc(client: ^Client, file_id: string, now: i64) -> (Document,
 	)
 	defer delete(url)
 
-	return sheets_request(client, {method = .GET, url = url}, now)
+	return google_request(client, {method = .GET, url = url}, now)
 }
 
 // Owns the returned HTTP response, including binary body; use response_destroy.
@@ -99,7 +99,7 @@ drive_file_create :: proc(client: ^Client, metadata: Drive_Metadata, now: i64) -
 
 	defer delete(body)
 
-	return sheets_request(
+	return google_request(
 		client,
 		{
 			method = .POST,
@@ -163,7 +163,7 @@ drive_file_upload :: proc(
 	defer delete(body)
 	content_type := fmt.aprintf("multipart/related; boundary=%s", boundary)
 	defer delete(content_type)
-	return sheets_request(
+	return google_request(
 		client,
 		{
 			method = .POST,
@@ -219,7 +219,7 @@ drive_file_update :: proc(
 		},
 	)
 	defer delete(url)
-	return sheets_request(client, {method = .PATCH, url = url, headers = JSON_HEADERS, body = body}, now)
+	return google_request(client, {method = .PATCH, url = url, headers = JSON_HEADERS, body = body}, now)
 }
 
 // Trashing is reversible and idempotent. A cancellation journal can safely
@@ -240,7 +240,7 @@ drive_file_trash :: proc(client: ^Client, file_id: string, now: i64, is_trashed 
 	url := fmt.aprintf("%s/%s?supportsAllDrives=true&fields=id,trashed", DRIVE_FILES_URL, file_id)
 	defer delete(url)
 
-	return sheets_request(client, {method = .PATCH, url = url, headers = JSON_HEADERS, body = body}, now)
+	return google_request(client, {method = .PATCH, url = url, headers = JSON_HEADERS, body = body}, now)
 }
 
 drive_file_copy :: proc(client: ^Client, file_id: string, metadata: Drive_Metadata, now: i64) -> (Document, Error) {
@@ -262,7 +262,7 @@ drive_file_copy :: proc(client: ^Client, file_id: string, metadata: Drive_Metada
 	)
 	defer delete(url)
 
-	return sheets_request(client, {method = .POST, url = url, headers = JSON_HEADERS, body = body}, now)
+	return google_request(client, {method = .POST, url = url, headers = JSON_HEADERS, body = body}, now)
 }
 
 // Reconcile a potentially successful POST across every result page. Duplicate
@@ -410,7 +410,6 @@ drive_files_page_validate :: proc(document: ^Document, current_token: string) ->
 }
 
 // An absent nextPageToken is empty; a present one must be a bounded string.
-@(private)
 page_token_next :: proc(object: json.Object) -> (next: string, valid: bool) {
 	value, present := object["nextPageToken"]
 

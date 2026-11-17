@@ -11,10 +11,9 @@ import "core:unicode/utf8"
 SHEETS_URL :: "https://sheets.googleapis.com/v4/spreadsheets/"
 
 // url_component of "spreadsheetId,sheets(properties(sheetId,title,gridProperties))".
-@(private)
 SHEETS_METADATA_FIELDS :: "spreadsheetId%2Csheets%28properties%28sheetId%2Ctitle%2CgridProperties%29%29"
 
-@(private, rodata)
+@(rodata)
 JSON_HEADERS := []http.Header{{"Content-Type", "application/json"}}
 
 // A Document owns its JSON tree; rows/range/cells borrow it until destroy.
@@ -113,7 +112,7 @@ sheets_values_get :: proc(
 		render_name,
 	)
 	defer delete(url)
-	document, err := sheets_request(client, {method = .GET, url = url}, now)
+	document, err := google_request(client, {method = .GET, url = url}, now)
 	if err.kind != .None {
 		return {}, err
 	}
@@ -240,7 +239,7 @@ sheets_values_write :: proc(
 	defer delete(body)
 	url := fmt.aprintf("%s%s/values:batchUpdate", SHEETS_URL, spreadsheet_id)
 	defer delete(url)
-	document, err := sheets_request(client, {method = .POST, url = url, headers = JSON_HEADERS, body = body}, now)
+	document, err := google_request(client, {method = .POST, url = url, headers = JSON_HEADERS, body = body}, now)
 	if err.kind != .None {
 		return {}, err
 	}
@@ -293,7 +292,7 @@ sheets_metadata :: proc(client: ^Client, spreadsheet_id: string, now: i64) -> (D
 	url := fmt.aprintf("%s%s?includeGridData=false&fields=%s", SHEETS_URL, spreadsheet_id, SHEETS_METADATA_FIELDS)
 	defer delete(url)
 
-	return sheets_request(client, {method = .GET, url = url}, now)
+	return google_request(client, {method = .GET, url = url}, now)
 }
 
 // Typed business operations can compose Google's batchUpdate requests for
@@ -331,7 +330,7 @@ sheets_batch_update :: proc(client: ^Client, spreadsheet_id: string, body: []u8,
 	url := fmt.aprintf("%s%s:batchUpdate", SHEETS_URL, spreadsheet_id)
 	defer delete(url)
 
-	return sheets_request(client, {method = .POST, url = url, headers = JSON_HEADERS, body = body}, now)
+	return google_request(client, {method = .POST, url = url, headers = JSON_HEADERS, body = body}, now)
 }
 
 sheets_developer_metadata_get :: proc(
@@ -348,10 +347,10 @@ sheets_developer_metadata_get :: proc(
 	}
 	url := fmt.aprintf("%s%s/developerMetadata/%d", SHEETS_URL, spreadsheet_id, metadata_id)
 	defer delete(url)
-	return sheets_request(client, {method = .GET, url = url}, now)
+	return google_request(client, {method = .GET, url = url}, now)
 }
 
-sheets_request :: proc(client: ^Client, request: http.Request, now: i64) -> (Document, Error) {
+google_request :: proc(client: ^Client, request: http.Request, now: i64) -> (Document, Error) {
 	response, err := authenticated_request(client, request, now)
 
 	if err.kind != .None {
@@ -364,7 +363,6 @@ sheets_request :: proc(client: ^Client, request: http.Request, now: i64) -> (Doc
 }
 
 // The body must be exactly one JSON object; the Document owns the parsed tree.
-@(private)
 response_document :: proc(response: network_client.Response) -> (Document, Error) {
 	value, je := decode_json(response.body)
 
@@ -437,10 +435,9 @@ a1_range :: proc(
 		return "", {kind = .Invalid_Range}
 	}
 
-	first := column_letters(column)
-	defer delete(first)
-	last := column_letters(column + columns - 1)
-	defer delete(last)
+	first_buffer, last_buffer: [COLUMN_LETTERS_MAX]u8
+	first := column_letters(first_buffer[:], column)
+	last := column_letters(last_buffer[:], column + columns - 1)
 	quoted, quoted_allocated := strings.replace_all(tab, "'", "''")
 	defer if quoted_allocated {
 		delete(quoted)
@@ -457,16 +454,24 @@ a1_range :: proc(
 	return fmt.aprintf("'%s'!%s%d:%s%d", quoted, first, row, last, row + rows - 1), {}
 }
 
-column_letters :: proc(number: int) -> string {
-	buffer: [16]u8
+// Enough for every column a1_range accepts (up to max(i32)).
+COLUMN_LETTERS_MAX :: 8
+
+// Writes the A1 column name of a one-based column number at the end of buffer
+// and returns that slice of it; "" when number < 1 or buffer is too short.
+column_letters :: proc(buffer: []u8, number: int) -> string {
 	at, n := len(buffer), number
 
 	for n > 0 {
+		if at == 0 {
+			return ""
+		}
+
 		n -= 1
 		at -= 1
 		buffer[at] = 'A' + cast(u8)(n % 26)
 		n /= 26
 	}
 
-	return strings.clone(cast(string)buffer[at:])
+	return string(buffer[at:])
 }

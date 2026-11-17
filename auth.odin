@@ -291,37 +291,28 @@ service_key_decode :: proc(key: ^rsa.Private_Key, encoded: string) -> Error {
 		return {kind = .Invalid_Private_Key}
 	}
 
-	return service_key_import_checked(key, block.data[:], x509.parse_pkcs8_rsa)
-}
-
-// Deprecated: retained for existing vendored callers. New callers can use the
-// core parser directly; Google's modulus-strength policy remains here.
-service_rsa_decode :: proc(key: ^rsa.Private_Key, der: []u8) -> Error {
-	return service_key_import_checked(key, der, x509.parse_pkcs1_rsa)
-}
-
-@(private)
-service_key_import_checked :: proc(
-	key: ^rsa.Private_Key,
-	der: []u8,
-	parse: proc(_: ^rsa.Private_Key, _: []u8) -> x509.Private_Key_Error,
-) -> Error {
 	if key == nil {
 		return {kind = .Invalid_Private_Key}
 	}
+
 	candidate: rsa.Private_Key
 	defer rsa.private_key_clear(&candidate)
-	if error := parse(&candidate, der); error.kind != .None {
+
+	if error := x509.parse_pkcs8_rsa(&candidate, block.data[:]); error.kind != .None {
 		return {kind = .Invalid_Private_Key}
 	}
+
 	// Preserve Google's existing 256-512-byte modulus policy independently of
 	// the core importer's broader native RSA range. A rejection leaves key intact.
 	key_size := rsa.private_key_size(&candidate)
+
 	if key_size < 256 || key_size > 512 {
 		return {kind = .Invalid_Private_Key}
 	}
+
 	rsa.private_key_clear(key)
 	rsa.private_key_set(key, &candidate)
+
 	return {}
 }
 

@@ -350,7 +350,6 @@ status_error :: proc(status: int) -> Error {
 }
 
 // now is epoch seconds, leaving room for the longest token lifetime.
-@(private)
 now_valid :: proc(now: i64) -> bool {
 	return now >= 0 && now <= max(i64) - 86400
 }
@@ -711,8 +710,4 @@ retry_response_hint :: proc(body: []u8) -> Retry_Hint {
 	}
 
 	return retry_message_hint(string(message))
-}
-
-quota_response :: proc(body: []u8) -> bool {
-	return retry_response_hint(body) == .Quota
 }
