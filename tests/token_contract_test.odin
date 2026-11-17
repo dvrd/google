@@ -18,41 +18,58 @@ FRESH_BODY :: `{"access_token":"fresh-token","token_type":"Bearer","expires_in":
 OTHER_BODY :: `{"access_token":"other-token","token_type":"Bearer","expires_in":3600}`
 NEWER_BODY :: `{"access_token":"newer-token","token_type":"Bearer","expires_in":3600}`
 
-Token_Clock :: struct {now: i64}
+Token_Clock :: struct {
+	now: i64,
+}
 
 token_clock_advance :: proc(clock: ^Token_Clock, seconds: i64) {
 	clock.now += seconds
 }
 
-Token_Exchange :: enum {Refresh, Cancel, Reject, Malformed}
+Token_Exchange :: enum {
+	Refresh,
+	Cancel,
+	Reject,
+	Malformed,
+}
 
 Token_Provider :: struct {
-	t: ^testing.T,
+	t:                        ^testing.T,
 	refresh_calls, api_calls: int,
-	exchange: Token_Exchange,
-	refresh_status: int,
-	refresh_body: string,
-	api_status: int,
-	api_body: string,
-	api_transport: surf.HTTP_Error,
-	authorizations: [8]string,
-	authorization_count: int,
+	exchange:                 Token_Exchange,
+	refresh_status:           int,
+	refresh_body:             string,
+	api_status:               int,
+	api_body:                 string,
+	api_transport:            surf.HTTP_Error,
+	authorizations:           [8]string,
+	authorization_count:      int,
 }
 
 token_provider :: proc(
-	request: http.Request, config: surf.Config, allocator: mem.Allocator,
-) -> (surf.Response, surf.HTTP_Error) {
+	request: http.Request,
+	config: surf.Config,
+	allocator: mem.Allocator,
+) -> (
+	surf.Response,
+	surf.HTTP_Error,
+) {
 	peer := cast(^Token_Provider)context.user_ptr
-	testing.expect(peer.t, config.max_redirects == 0 && !config.allow_http,
-		"credentials cannot follow redirects or use HTTP")
+	testing.expect(
+		peer.t,
+		config.max_redirects == 0 && !config.allow_http,
+		"credentials cannot follow redirects or use HTTP",
+	)
 	testing.expect(peer.t, strings.has_prefix(request.url, "https://"), request.url)
 	if request.url == google.TOKEN_URL {
 		peer.refresh_calls += 1
 		testing.expect_value(peer.t, request.method, .POST)
 		testing.expect(peer.t, strings.contains(string(request.body), "grant_type=refresh_token"))
+
 		for header in request.headers {
 			testing.expect(peer.t, header.name != "Authorization", "refresh does not send a bearer")
 		}
+
 		switch peer.exchange {
 		case .Refresh:
 			return token_provider_response(allocator, 200, peer.refresh_body)
@@ -66,53 +83,85 @@ token_provider :: proc(
 		case .Reject:
 			return token_provider_response(allocator, peer.refresh_status, `{"error":"invalid_grant"}`)
 		case .Malformed:
-			return token_provider_response(allocator, 200,
-				`{"access_token":"x","token_type":"Bearer","expires_in":3600} {}`)
+			return token_provider_response(
+				allocator,
+				200,
+				`{"access_token":"x","token_type":"Bearer","expires_in":3600} {}`,
+			)
 		}
 	}
 
 	peer.api_calls += 1
 	for header in request.headers {
-		if header.name != "Authorization" {continue}
+		if header.name != "Authorization" {
+			continue
+		}
+
 		if peer.authorization_count >= len(peer.authorizations) {
 			testing.expect(peer.t, false, "authorization capture bound")
 			return {}, {kind = .Invalid_Config}
 		}
+
 		owned, allocation_error := strings.clone(header.value)
+
 		if allocation_error != nil {
 			testing.expect(peer.t, false, "authorization clone")
 			return {}, {kind = .Allocation_Failed}
 		}
+
 		peer.authorizations[peer.authorization_count] = owned
 		peer.authorization_count += 1
 	}
-	if peer.api_transport.kind != .None {return {}, peer.api_transport}
+	if peer.api_transport.kind != .None {
+		return {}, peer.api_transport
+	}
 	return token_provider_response(allocator, peer.api_status, peer.api_body)
 }
 
-token_provider_response :: proc(allocator: mem.Allocator, status: int, body: string) -> (surf.Response, surf.HTTP_Error) {
-	response := surf.Response{status = status, allocator = allocator}
+token_provider_response :: proc(
+	allocator: mem.Allocator,
+	status: int,
+	body: string,
+) -> (
+	surf.Response,
+	surf.HTTP_Error,
+) {
+	response := surf.Response {
+		status    = status,
+		allocator = allocator,
+	}
 	response.body_storage = make([dynamic]u8, 0, len(body), allocator)
 	append(&response.body_storage, ..transmute([]u8)body)
 	response.body = response.body_storage[:]
 	return response, {}
 }
 
-token_bind :: proc(
-	t: ^testing.T, credentials: ^google.Credentials, client: ^google.Client,
-) -> bool {
-	if !testing.expect_value(t, google.credentials_refresh_token(
-		credentials, "client", "secret", "refresh").kind, .None) {
+token_bind :: proc(t: ^testing.T, credentials: ^google.Credentials, client: ^google.Client) -> bool {
+	if !testing.expect_value(
+		t,
+		google.credentials_refresh_token(credentials, "client", "secret", "refresh").kind,
+		.None,
+	) {
 		return false
 	}
-	client^ = {credentials = credentials, execute = token_provider, cache_allocator = context.allocator}
+
+	client^ = {
+		credentials     = credentials,
+		execute         = token_provider,
+		cache_allocator = context.allocator,
+	}
+
 	return true
 }
 
 token_seed :: proc(t: ^testing.T, client: ^google.Client, now: i64, body, cached: string) -> bool {
 	stored, error := google.access_token_store(client, now, transmute([]u8)body)
-	return testing.expect(t, error.kind == .None && stored == cached &&
-		raw_data(stored) == raw_data(client.access_token), "seed borrows the cache")
+
+	return testing.expect(
+		t,
+		error.kind == .None && stored == cached && raw_data(stored) == raw_data(client.access_token),
+		"seed borrows the cache",
+	)
 }
 
 token_release :: proc(client: ^google.Client, credentials: ^google.Credentials) {
@@ -121,17 +170,28 @@ token_release :: proc(client: ^google.Client, credentials: ^google.Credentials) 
 }
 
 token_authorizations_delete :: proc(peer: ^Token_Provider) {
-	for index in 0..<peer.authorization_count {
+	for index in 0 ..< peer.authorization_count {
 		delete(peer.authorizations[index])
 		peer.authorizations[index] = ""
 	}
+
 	peer.authorization_count = 0
 }
 
 @(test)
 google_serialized_simultaneous_expiry_refreshes_once_per_client :: proc(t: ^testing.T) {
-	clock := Token_Clock{now = 1700000000}
-	peer := Token_Provider{t = t, exchange = .Refresh, refresh_body = FRESH_BODY, api_status = 200, api_body = `{}`}
+	clock := Token_Clock {
+		now = 1700000000,
+	}
+
+	peer := Token_Provider {
+		t            = t,
+		exchange     = .Refresh,
+		refresh_body = FRESH_BODY,
+		api_status   = 200,
+		api_body     = `{}`,
+	}
+
 	previous := context.user_ptr
 	context.user_ptr = &peer
 	defer context.user_ptr = previous
@@ -139,50 +199,94 @@ google_serialized_simultaneous_expiry_refreshes_once_per_client :: proc(t: ^test
 	client: google.Client
 	defer token_release(&client, &credentials)
 	defer token_authorizations_delete(&peer)
-	if !token_bind(t, &credentials, &client) {return}
-	if !token_seed(t, &client, clock.now, CACHED_BODY, "cached-token") {return}
 
-	token_clock_advance(&clock, TOKEN_LIFETIME-TOKEN_SKEW-1)
+	if !token_bind(t, &credentials, &client) {
+		return
+	}
+
+	if !token_seed(t, &client, clock.now, CACHED_BODY, "cached-token") {
+		return
+	}
+
+	token_clock_advance(&clock, TOKEN_LIFETIME - TOKEN_SKEW - 1)
 	hit, hit_error := google.access_token(&client, clock.now)
-	testing.expect(t, hit_error.kind == .None && hit == "cached-token" &&
-		raw_data(hit) == raw_data(client.access_token), "inside the skew the borrow is the cache")
+	testing.expect(
+		t,
+		hit_error.kind == .None && hit == "cached-token" && raw_data(hit) == raw_data(client.access_token),
+		"inside the skew the borrow is the cache",
+	)
 	testing.expect_value(t, peer.refresh_calls, 0)
 
 	token_clock_advance(&clock, 1)
 	before, clone_error := strings.clone(client.access_token)
-	if !testing.expect_value(t, clone_error, nil) {return}
+
+	if !testing.expect_value(t, clone_error, nil) {
+		return
+	}
+
 	defer delete(before)
 	refreshed, refresh_error := google.access_token(&client, clock.now)
-	if !testing.expect_value(t, refresh_error.kind, .None) {return}
-	testing.expect(t, refreshed == "fresh-token" && refreshed != before &&
-		raw_data(refreshed) == raw_data(client.access_token), "expiry publishes the new cache borrow")
-	testing.expect_value(t, client.expires_at, clock.now+TOKEN_LIFETIME)
+
+	if !testing.expect_value(t, refresh_error.kind, .None) {
+		return
+	}
+
+	testing.expect(
+		t,
+		refreshed == "fresh-token" && refreshed != before && raw_data(refreshed) == raw_data(client.access_token),
+		"expiry publishes the new cache borrow",
+	)
+	testing.expect_value(t, client.expires_at, clock.now + TOKEN_LIFETIME)
 	testing.expect_value(t, peer.refresh_calls, 1)
 	testing.expect_value(t, peer.api_calls, 0)
 
 	again, again_error := google.access_token(&client, clock.now)
-	testing.expect(t, again_error.kind == .None && again == refreshed &&
-		raw_data(again) == raw_data(refreshed), "the same expired instant reuses the borrow")
+	testing.expect(
+		t,
+		again_error.kind == .None && again == refreshed && raw_data(again) == raw_data(refreshed),
+		"the same expired instant reuses the borrow",
+	)
 	testing.expect_value(t, peer.refresh_calls, 1)
 
 	other_credentials: google.Credentials
 	other: google.Client
 	defer token_release(&other, &other_credentials)
-	if !token_bind(t, &other_credentials, &other) {return}
-	if !token_seed(t, &other, clock.now-(TOKEN_LIFETIME-TOKEN_SKEW), CACHED_BODY, "cached-token") {return}
+
+	if !token_bind(t, &other_credentials, &other) {
+		return
+	}
+
+	if !token_seed(t, &other, clock.now - (TOKEN_LIFETIME - TOKEN_SKEW), CACHED_BODY, "cached-token") {
+		return
+	}
+
 	peer.refresh_body = OTHER_BODY
 	other_token, other_error := google.access_token(&other, clock.now)
-	if !testing.expect_value(t, other_error.kind, .None) {return}
-	testing.expect(t, other_token == "other-token" && raw_data(other_token) != raw_data(again),
-		"a second client does not share the refresh or the borrow")
+
+	if !testing.expect_value(t, other_error.kind, .None) {
+		return
+	}
+
+	testing.expect(
+		t,
+		other_token == "other-token" && raw_data(other_token) != raw_data(again),
+		"a second client does not share the refresh or the borrow",
+	)
 	testing.expect_value(t, peer.refresh_calls, 2)
 	testing.expect(t, again == "fresh-token" && client.access_token == "fresh-token")
 }
 
 @(test)
 google_cancelled_refresh_returns_no_borrow_and_parks_no_waiter :: proc(t: ^testing.T) {
-	clock := Token_Clock{now = 1700000000}
-	peer := Token_Provider{t = t, exchange = .Cancel}
+	clock := Token_Clock {
+		now = 1700000000,
+	}
+
+	peer := Token_Provider {
+		t        = t,
+		exchange = .Cancel,
+	}
+
 	previous := context.user_ptr
 	context.user_ptr = &peer
 	defer context.user_ptr = previous
@@ -190,15 +294,25 @@ google_cancelled_refresh_returns_no_borrow_and_parks_no_waiter :: proc(t: ^testi
 	client: google.Client
 	defer token_release(&client, &credentials)
 	defer token_authorizations_delete(&peer)
-	if !token_bind(t, &credentials, &client) {return}
-	if !token_seed(t, &client, clock.now, CACHED_BODY, "cached-token") {return}
-	token_clock_advance(&clock, TOKEN_LIFETIME-TOKEN_SKEW)
+
+	if !token_bind(t, &credentials, &client) {
+		return
+	}
+
+	if !token_seed(t, &client, clock.now, CACHED_BODY, "cached-token") {
+		return
+	}
+
+	token_clock_advance(&clock, TOKEN_LIFETIME - TOKEN_SKEW)
 	kept := client.expires_at
 
-	for attempt in 1..=3 {
+	for attempt in 1 ..= 3 {
 		cancelled, cancel_error := google.access_token(&client, clock.now)
-		testing.expect(t, cancelled == "" && cancelled != client.access_token &&
-			client.access_token == "cached-token", "cancellation does not borrow the cached bearer")
+		testing.expect(
+			t,
+			cancelled == "" && cancelled != client.access_token && client.access_token == "cached-token",
+			"cancellation does not borrow the cached bearer",
+		)
 		testing.expect_value(t, cancel_error.kind, .HTTP_Failed)
 		testing.expect_value(t, cancel_error.http.phase, .Cancellation)
 		testing.expect_value(t, cancel_error.http.transport.kind, .Cancelled)
@@ -212,7 +326,11 @@ google_cancelled_refresh_returns_no_borrow_and_parks_no_waiter :: proc(t: ^testi
 	peer.exchange = .Refresh
 	peer.refresh_body = FRESH_BODY
 	refreshed, refresh_error := google.access_token(&client, clock.now)
-	if !testing.expect_value(t, refresh_error.kind, .None) {return}
+
+	if !testing.expect_value(t, refresh_error.kind, .None) {
+		return
+	}
+
 	testing.expect(t, refreshed == "fresh-token" && raw_data(refreshed) == raw_data(client.access_token))
 	testing.expect_value(t, peer.refresh_calls, 4)
 	followed, follow_error := google.access_token(&client, clock.now)
@@ -222,8 +340,16 @@ google_cancelled_refresh_returns_no_borrow_and_parks_no_waiter :: proc(t: ^testi
 
 @(test)
 google_failed_refresh_keeps_the_cache_and_returns_no_borrow :: proc(t: ^testing.T) {
-	clock := Token_Clock{now = 1700000000}
-	peer := Token_Provider{t = t, exchange = .Reject, refresh_status = 401}
+	clock := Token_Clock {
+		now = 1700000000,
+	}
+
+	peer := Token_Provider {
+		t              = t,
+		exchange       = .Reject,
+		refresh_status = 401,
+	}
+
 	previous := context.user_ptr
 	context.user_ptr = &peer
 	defer context.user_ptr = previous
@@ -231,9 +357,16 @@ google_failed_refresh_keeps_the_cache_and_returns_no_borrow :: proc(t: ^testing.
 	client: google.Client
 	defer token_release(&client, &credentials)
 	defer token_authorizations_delete(&peer)
-	if !token_bind(t, &credentials, &client) {return}
-	if !token_seed(t, &client, clock.now, CACHED_BODY, "cached-token") {return}
-	token_clock_advance(&clock, TOKEN_LIFETIME-TOKEN_SKEW)
+
+	if !token_bind(t, &credentials, &client) {
+		return
+	}
+
+	if !token_seed(t, &client, clock.now, CACHED_BODY, "cached-token") {
+		return
+	}
+
+	token_clock_advance(&clock, TOKEN_LIFETIME - TOKEN_SKEW)
 	kept := client.expires_at
 
 	rejected, reject_error := google.access_token(&client, clock.now)
@@ -244,8 +377,11 @@ google_failed_refresh_keeps_the_cache_and_returns_no_borrow :: proc(t: ^testing.
 	testing.expect_value(t, client.expires_at, kept)
 	testing.expect_value(t, peer.refresh_calls, 1)
 	repeated, repeat_error := google.access_token(&client, clock.now)
-	testing.expect(t, repeated == "" && client.access_token == "cached-token" &&
-		client.expires_at == kept, "a token-endpoint 401 is not an API invalidation and is not shared")
+	testing.expect(
+		t,
+		repeated == "" && client.access_token == "cached-token" && client.expires_at == kept,
+		"a token-endpoint 401 is not an API invalidation and is not shared",
+	)
 	testing.expect_value(t, repeat_error.kind, .Unauthorized)
 	testing.expect_value(t, peer.refresh_calls, 2)
 
@@ -259,16 +395,34 @@ google_failed_refresh_keeps_the_cache_and_returns_no_borrow :: proc(t: ^testing.
 	peer.exchange = .Refresh
 	peer.refresh_body = FRESH_BODY
 	refreshed, refresh_error := google.access_token(&client, clock.now)
-	if !testing.expect_value(t, refresh_error.kind, .None) {return}
-	testing.expect(t, refreshed == "fresh-token" && refreshed != "cached-token" &&
-		raw_data(refreshed) == raw_data(client.access_token))
+
+	if !testing.expect_value(t, refresh_error.kind, .None) {
+		return
+	}
+
+	testing.expect(
+		t,
+		refreshed == "fresh-token" &&
+		refreshed != "cached-token" &&
+		raw_data(refreshed) == raw_data(client.access_token),
+	)
 	testing.expect_value(t, peer.refresh_calls, 4)
 }
 
 @(test)
 google_token_invalidation_drops_the_borrow_without_replaying_the_write :: proc(t: ^testing.T) {
-	clock := Token_Clock{now = 1700000000}
-	peer := Token_Provider{t = t, exchange = .Refresh, refresh_body = FRESH_BODY, api_status = 401, api_body = `{}`}
+	clock := Token_Clock {
+		now = 1700000000,
+	}
+
+	peer := Token_Provider {
+		t            = t,
+		exchange     = .Refresh,
+		refresh_body = FRESH_BODY,
+		api_status   = 401,
+		api_body     = `{}`,
+	}
+
 	previous := context.user_ptr
 	context.user_ptr = &peer
 	defer context.user_ptr = previous
@@ -276,22 +430,43 @@ google_token_invalidation_drops_the_borrow_without_replaying_the_write :: proc(t
 	client: google.Client
 	defer token_release(&client, &credentials)
 	defer token_authorizations_delete(&peer)
-	if !token_bind(t, &credentials, &client) {return}
-	if !token_seed(t, &client, clock.now, CACHED_BODY, "cached-token") {return}
+
+	if !token_bind(t, &credentials, &client) {
+		return
+	}
+
+	if !token_seed(t, &client, clock.now, CACHED_BODY, "cached-token") {
+		return
+	}
+
 	before, clone_error := strings.clone(client.access_token)
-	if !testing.expect_value(t, clone_error, nil) {return}
+
+	if !testing.expect_value(t, clone_error, nil) {
+		return
+	}
+
 	defer delete(before)
 
 	google.client_token_clear(&client)
 	testing.expect_value(t, client.access_token, "")
 	cleared, clear_error := google.access_token(&client, clock.now)
-	if !testing.expect_value(t, clear_error.kind, .None) {return}
-	testing.expect(t, cleared == "fresh-token" && cleared != before &&
-		raw_data(cleared) == raw_data(client.access_token), "clear removes the borrow while the old window would still have hit")
+
+	if !testing.expect_value(t, clear_error.kind, .None) {
+		return
+	}
+
+	testing.expect(
+		t,
+		cleared == "fresh-token" && cleared != before && raw_data(cleared) == raw_data(client.access_token),
+		"clear removes the borrow while the old window would still have hit",
+	)
 	testing.expect_value(t, peer.refresh_calls, 1)
 
-	denied, denied_error := google.authenticated_request(&client,
-		{method = .POST, url = google.DRIVE_FILES_URL}, clock.now)
+	denied, denied_error := google.authenticated_request(
+		&client,
+		{method = .POST, url = google.DRIVE_FILES_URL},
+		clock.now,
+	)
 	surf.response_destroy(&denied)
 	testing.expect_value(t, denied_error.kind, .Unauthorized)
 	testing.expect_value(t, denied_error.status, 401)
@@ -304,10 +479,17 @@ google_token_invalidation_drops_the_borrow_without_replaying_the_write :: proc(t
 	peer.api_status = 200
 	peer.api_body = `{"files":[]}`
 	peer.refresh_body = NEWER_BODY
-	followed, follow_error := google.authenticated_request(&client,
-		{method = .POST, url = google.DRIVE_FILES_URL}, clock.now)
+	followed, follow_error := google.authenticated_request(
+		&client,
+		{method = .POST, url = google.DRIVE_FILES_URL},
+		clock.now,
+	)
 	defer surf.response_destroy(&followed)
-	if !testing.expect_value(t, follow_error.kind, .None) {return}
+
+	if !testing.expect_value(t, follow_error.kind, .None) {
+		return
+	}
+
 	testing.expect_value(t, peer.api_calls, 2)
 	testing.expect_value(t, peer.refresh_calls, 2)
 	testing.expect_value(t, peer.authorization_count, 2)
@@ -317,11 +499,24 @@ google_token_invalidation_drops_the_borrow_without_replaying_the_write :: proc(t
 
 @(test)
 google_ambiguous_writes_stay_single_attempts_across_refresh :: proc(t: ^testing.T) {
-	clock := Token_Clock{now = 1700000000}
-	peer := Token_Provider{
-		t = t, exchange = .Refresh, refresh_body = FRESH_BODY, api_status = 200, api_body = `{}`,
-		api_transport = {kind = .IO_Failed, transport = {kind = .Cancelled}, phase = .Cancellation, write_effect = .Not_Sent},
+	clock := Token_Clock {
+		now = 1700000000,
 	}
+
+	peer := Token_Provider {
+		t = t,
+		exchange = .Refresh,
+		refresh_body = FRESH_BODY,
+		api_status = 200,
+		api_body = `{}`,
+		api_transport = {
+			kind = .IO_Failed,
+			transport = {kind = .Cancelled},
+			phase = .Cancellation,
+			write_effect = .Not_Sent,
+		},
+	}
+
 	previous := context.user_ptr
 	context.user_ptr = &peer
 	defer context.user_ptr = previous
@@ -329,9 +524,19 @@ google_ambiguous_writes_stay_single_attempts_across_refresh :: proc(t: ^testing.
 	client: google.Client
 	defer token_release(&client, &credentials)
 	defer token_authorizations_delete(&peer)
-	if !token_bind(t, &credentials, &client) {return}
-	if !token_seed(t, &client, clock.now, CACHED_BODY, "cached-token") {return}
-	request := http.Request{method = .POST, url = google.DRIVE_FILES_URL}
+
+	if !token_bind(t, &credentials, &client) {
+		return
+	}
+
+	if !token_seed(t, &client, clock.now, CACHED_BODY, "cached-token") {
+		return
+	}
+
+	request := http.Request {
+		method = .POST,
+		url    = google.DRIVE_FILES_URL,
+	}
 
 	cancelled, cancel_error := google.authenticated_request(&client, request, clock.now)
 	surf.response_destroy(&cancelled)
@@ -343,7 +548,12 @@ google_ambiguous_writes_stay_single_attempts_across_refresh :: proc(t: ^testing.
 	testing.expect_value(t, peer.refresh_calls, 0)
 	testing.expect_value(t, client.access_token, "cached-token")
 
-	peer.api_transport = {kind = .IO_Failed, phase = .Write, write_effect = .Unknown}
+	peer.api_transport = {
+		kind         = .IO_Failed,
+		phase        = .Write,
+		write_effect = .Unknown,
+	}
+
 	ambiguous, ambiguous_error := google.authenticated_request(&client, request, clock.now)
 	surf.response_destroy(&ambiguous)
 	testing.expect_value(t, ambiguous_error.kind, .HTTP_Failed)
@@ -367,7 +577,7 @@ google_ambiguous_writes_stay_single_attempts_across_refresh :: proc(t: ^testing.
 	testing.expect_value(t, peer.authorizations[0], "Bearer cached-token")
 	testing.expect_value(t, peer.authorizations[2], "Bearer cached-token")
 
-	token_clock_advance(&clock, TOKEN_LIFETIME-TOKEN_SKEW)
+	token_clock_advance(&clock, TOKEN_LIFETIME - TOKEN_SKEW)
 	peer.exchange = .Cancel
 	unsent, unsent_error := google.authenticated_request(&client, request, clock.now)
 	surf.response_destroy(&unsent)
@@ -390,6 +600,9 @@ google_ambiguous_writes_stay_single_attempts_across_refresh :: proc(t: ^testing.
 	testing.expect_value(t, peer.api_calls, 4)
 	testing.expect_value(t, peer.authorization_count, 4)
 	testing.expect_value(t, peer.authorizations[3], "Bearer fresh-token")
-	testing.expect(t, client.access_token == "fresh-token" &&
-		raw_data(client.access_token) != nil, "a failed write keeps the new borrow and does not send it again")
+	testing.expect(
+		t,
+		client.access_token == "fresh-token" && raw_data(client.access_token) != nil,
+		"a failed write keeps the new borrow and does not send it again",
+	)
 }

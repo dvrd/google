@@ -76,10 +76,7 @@ Value_Update :: struct {
 }
 
 Write_Result :: struct {
-	updated_rows,
-	updated_columns,
-	updated_cells,
-	updated_sheets: i64,
+	updated_rows, updated_columns, updated_cells, updated_sheets: i64,
 }
 
 sheets_values_get :: proc(
@@ -116,39 +113,43 @@ sheets_values_get :: proc(
 		render_name,
 	)
 	defer delete(url)
-	document, err := sheets_request(
-		client,
-		{method = .GET, url = url},
-		now,
-	)
+	document, err := sheets_request(client, {method = .GET, url = url}, now)
 	if err.kind != .None {
 		return {}, err
 	}
 
 	values, decode_error := sheets_values_decode(document)
-	if decode_error.kind != .None {document_destroy(&document)}
+	if decode_error.kind != .None {
+		document_destroy(&document)
+	}
 	return values, decode_error
 }
 
 // The returned rows borrow document; the caller transfers or destroys its ownership.
 sheets_values_decode :: proc(document: Document) -> (Values, Error) {
 	object, _ := document.value.(json.Object)
+
 	returned_range, range_ok := object["range"].(json.String)
+
 	if !range_ok {
 		return {}, {kind = .Invalid_Response}
 	}
 
 	dimension, has_dimension := object["majorDimension"]
+
 	if has_dimension {
 		name, name_ok := dimension.(json.String)
+
 		if !name_ok || name != "ROWS" {
 			return {}, {kind = .Invalid_Response}
 		}
 	}
 
 	rows: json.Array
+
 	if value, found := object["values"]; found {
 		array, array_ok := value.(json.Array)
+
 		if !array_ok {
 			return {}, {kind = .Invalid_Response}
 		}
@@ -158,6 +159,7 @@ sheets_values_decode :: proc(document: Document) -> (Values, Error) {
 
 	for row in rows {
 		cells, row_ok := row.(json.Array)
+
 		if !row_ok {
 			return {}, {kind = .Invalid_Response}
 		}
@@ -172,26 +174,18 @@ sheets_values_decode :: proc(document: Document) -> (Values, Error) {
 			}
 		}
 	}
-	return {
-		document = document,
-		range = returned_range,
-		rows = rows,
-	}, {}
+
+	return {document = document, range = returned_range, rows = rows}, {}
 }
 
 // Missing trailing rows/cells are normal in Sheets values responses.
-sheets_cell :: proc(
-	values: ^Values,
-	row, column: int,
-) -> json.Value {
-	if values == nil ||
-	   row < 0 ||
-	   column < 0 ||
-	   row >= len(values.rows) {
+sheets_cell :: proc(values: ^Values, row, column: int) -> json.Value {
+	if values == nil || row < 0 || column < 0 || row >= len(values.rows) {
 		return json.Null(nil)
 	}
 
 	cells, ok := values.rows[row].(json.Array)
+
 	if !ok || column >= len(cells) {
 		return json.Null(nil)
 	}
@@ -244,22 +238,9 @@ sheets_values_write :: proc(
 	}
 
 	defer delete(body)
-	url := fmt.aprintf(
-		"%s%s/values:batchUpdate",
-		SHEETS_URL,
-		spreadsheet_id,
-	)
+	url := fmt.aprintf("%s%s/values:batchUpdate", SHEETS_URL, spreadsheet_id)
 	defer delete(url)
-	document, err := sheets_request(
-		client,
-		{
-			method = .POST,
-			url = url,
-			headers = JSON_HEADERS,
-			body = body,
-		},
-		now,
-	)
+	document, err := sheets_request(client, {method = .POST, url = url, headers = JSON_HEADERS, body = body}, now)
 	if err.kind != .None {
 		return {}, err
 	}
@@ -268,11 +249,10 @@ sheets_values_write :: proc(
 	return sheets_write_result_decode(document, spreadsheet_id)
 }
 
-sheets_write_result_decode :: proc(
-	document: Document, spreadsheet_id: string,
-) -> (Write_Result, Error) {
+sheets_write_result_decode :: proc(document: Document, spreadsheet_id: string) -> (Write_Result, Error) {
 	object, _ := document.value.(json.Object)
 	result: Write_Result
+
 	for pair in ([]struct {
 			name:  string,
 			value: ^i64,
@@ -295,7 +275,9 @@ sheets_write_result_decode :: proc(
 
 		pair.value^ = count
 	}
+
 	returned_id, id_ok := object["spreadsheetId"].(json.String)
+
 	if !id_ok || returned_id != spreadsheet_id {
 		return {}, {kind = .Invalid_Response}
 	}
@@ -303,57 +285,39 @@ sheets_write_result_decode :: proc(
 	return result, {}
 }
 
-sheets_metadata :: proc(
-	client: ^Client,
-	spreadsheet_id: string,
-	now: i64,
-) -> (
-	Document,
-	Error,
-) {
+sheets_metadata :: proc(client: ^Client, spreadsheet_id: string, now: i64) -> (Document, Error) {
 	if !spreadsheet_id_valid(spreadsheet_id) {
 		return {}, {kind = .Invalid_Request}
 	}
 
-	url := fmt.aprintf(
-		"%s%s?includeGridData=false&fields=%s",
-		SHEETS_URL,
-		spreadsheet_id,
-		SHEETS_METADATA_FIELDS,
-	)
+	url := fmt.aprintf("%s%s?includeGridData=false&fields=%s", SHEETS_URL, spreadsheet_id, SHEETS_METADATA_FIELDS)
 	defer delete(url)
+
 	return sheets_request(client, {method = .GET, url = url}, now)
 }
 
 // Typed business operations can compose Google's batchUpdate requests for
 // formatting, data validation, tabs and grid growth without another HTTP layer.
-sheets_batch_update :: proc(
-	client: ^Client,
-	spreadsheet_id: string,
-	body: []u8,
-	now: i64,
-) -> (
-	Document,
-	Error,
-) {
-	if !spreadsheet_id_valid(spreadsheet_id) ||
-	   len(body) == 0 ||
-	   len(body) > http.DEFAULT_MAX_BODY_SIZE {
+sheets_batch_update :: proc(client: ^Client, spreadsheet_id: string, body: []u8, now: i64) -> (Document, Error) {
+	if !spreadsheet_id_valid(spreadsheet_id) || len(body) == 0 || len(body) > http.DEFAULT_MAX_BODY_SIZE {
 		return {}, {kind = .Invalid_Request}
 	}
 
 	value, je := decode_json(body)
+
 	if je != .None {
 		return {}, {kind = .Invalid_Request}
 	}
 
 	defer json.destroy_value(value)
 	object, object_ok := value.(json.Object)
+
 	if !object_ok {
 		return {}, {kind = .Invalid_Request}
 	}
 
 	requests, requests_ok := object["requests"].(json.Array)
+
 	if !requests_ok || len(requests) == 0 {
 		return {}, {kind = .Invalid_Request}
 	}
@@ -363,27 +327,22 @@ sheets_batch_update :: proc(
 			return {}, {kind = .Invalid_Request}
 		}
 	}
-	url := fmt.aprintf(
-		"%s%s:batchUpdate",
-		SHEETS_URL,
-		spreadsheet_id,
-	)
+
+	url := fmt.aprintf("%s%s:batchUpdate", SHEETS_URL, spreadsheet_id)
 	defer delete(url)
-	return sheets_request(
-		client,
-		{
-			method = .POST,
-			url = url,
-			headers = JSON_HEADERS,
-			body = body,
-		},
-		now,
-	)
+
+	return sheets_request(client, {method = .POST, url = url, headers = JSON_HEADERS, body = body}, now)
 }
 
 sheets_developer_metadata_get :: proc(
-	client: ^Client, spreadsheet_id: string, metadata_id: i32, now: i64,
-) -> (Document, Error) {
+	client: ^Client,
+	spreadsheet_id: string,
+	metadata_id: i32,
+	now: i64,
+) -> (
+	Document,
+	Error,
+) {
 	if !spreadsheet_id_valid(spreadsheet_id) || metadata_id <= 0 {
 		return {}, {kind = .Invalid_Request}
 	}
@@ -392,20 +351,15 @@ sheets_developer_metadata_get :: proc(
 	return sheets_request(client, {method = .GET, url = url}, now)
 }
 
-sheets_request :: proc(
-	client: ^Client,
-	request: http.Request,
-	now: i64,
-) -> (
-	Document,
-	Error,
-) {
+sheets_request :: proc(client: ^Client, request: http.Request, now: i64) -> (Document, Error) {
 	response, err := authenticated_request(client, request, now)
+
 	if err.kind != .None {
 		return {}, err
 	}
 
 	defer network_client.response_destroy(&response)
+
 	return response_document(response)
 }
 
@@ -413,8 +367,10 @@ sheets_request :: proc(
 @(private)
 response_document :: proc(response: network_client.Response) -> (Document, Error) {
 	value, je := decode_json(response.body)
+
 	if je != .None {
 		json.destroy_value(value)
+
 		if je == .Out_Of_Memory {
 			return {}, google_allocation_error(.Response_Received, response.status)
 		}
@@ -440,13 +396,12 @@ spreadsheet_id_valid :: proc(id: string) -> bool {
 			return false
 		}
 	}
+
 	return true
 }
 
 range_valid :: proc(range: string) -> bool {
-	if len(range) == 0 ||
-	   len(range) > 2048 ||
-	   !utf8.valid_string(range) {
+	if len(range) == 0 || len(range) > 2048 || !utf8.valid_string(range) {
 		return false
 	}
 
@@ -455,6 +410,7 @@ range_valid :: proc(range: string) -> bool {
 			return false
 		}
 	}
+
 	return true
 }
 
@@ -491,37 +447,26 @@ a1_range :: proc(
 	}
 
 	if open_end {
-		return fmt.aprintf(
-			"'%s'!%s%d:%s",
-			quoted,
-			first,
-			row,
-			last,
-		), {}
+		return fmt.aprintf("'%s'!%s%d:%s", quoted, first, row, last), {}
 	}
 
 	if rows == 1 && columns == 1 {
 		return fmt.aprintf("'%s'!%s%d", quoted, first, row), {}
 	}
 
-	return fmt.aprintf(
-		"'%s'!%s%d:%s%d",
-		quoted,
-		first,
-		row,
-		last,
-		row + rows - 1,
-	), {}
+	return fmt.aprintf("'%s'!%s%d:%s%d", quoted, first, row, last, row + rows - 1), {}
 }
 
 column_letters :: proc(number: int) -> string {
 	buffer: [16]u8
 	at, n := len(buffer), number
+
 	for n > 0 {
 		n -= 1
 		at -= 1
 		buffer[at] = 'A' + cast(u8)(n % 26)
 		n /= 26
 	}
+
 	return strings.clone(cast(string)buffer[at:])
 }

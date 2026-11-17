@@ -38,10 +38,10 @@ Error_Kind :: enum {
 
 Error :: struct {
 	retry_hint: Retry_Hint,
-	kind:   Error_Kind,
-	status: int,
-	http:   network_client.HTTP_Error,
-	io:     os.Error,
+	kind:       Error_Kind,
+	status:     int,
+	http:       network_client.HTTP_Error,
+	io:         os.Error,
 }
 
 // The callback owns its response exactly as network_client.execute does. It is useful
@@ -57,9 +57,9 @@ HTTP_Execute :: proc(
 
 Client :: struct {
 	// Optional shared gate. Its address must remain stable through client use.
-	quota_gate: ^Quota_Gate,
+	quota_gate:      ^Quota_Gate,
 	// Selects blocked admissions; any Google quota observation advances this gate.
-	quota_target: Quota_Target,
+	quota_target:    Quota_Target,
 	credentials:     ^Credentials,
 	http_config:     network_client.Config,
 	execute:         HTTP_Execute,
@@ -84,10 +84,7 @@ client_clear :: proc(client: ^Client) {
 
 client_token_clear :: proc(client: ^Client) {
 	if client.token_allocator.procedure != nil {
-		crypto.zero_explicit(
-			raw_data(client.access_token),
-			len(client.access_token),
-		)
+		crypto.zero_explicit(raw_data(client.access_token), len(client.access_token))
 		delete(client.access_token, client.token_allocator)
 	}
 
@@ -114,25 +111,26 @@ access_token :: proc(client: ^Client, now: i64) -> (string, Error) {
 	}
 
 	body, body_error := access_token_body(client.credentials, now)
-	if body_error.kind != .None {return "", body_error}
+
+	if body_error.kind != .None {
+		return "", body_error
+	}
+
 	defer {
 		crypto.zero_explicit(raw_data(body), len(body))
 		delete(body)
 	}
+
 	response, he := client_http(
 		client,
 		{
 			method = .POST,
 			url = TOKEN_URL,
-			headers = []http.Header {
-				{
-					"Content-Type",
-					"application/x-www-form-urlencoded",
-				},
-			},
+			headers = []http.Header{{"Content-Type", "application/x-www-form-urlencoded"}},
 			body = transmute([]u8)body,
 		},
 	)
+
 	if he.kind != .None {
 		return "", {kind = .HTTP_Failed, http = he}
 	}
@@ -141,6 +139,7 @@ access_token :: proc(client: ^Client, now: i64) -> (string, Error) {
 		crypto.zero_explicit(raw_data(response.body), len(response.body))
 		network_client.response_destroy(&response)
 	}
+
 	if response.status != 200 {
 		return "", status_error(response.status)
 	}
@@ -171,9 +170,7 @@ access_token_body :: proc(credentials: ^Credentials, now: i64) -> (string, Error
 			escaped,
 		)
 	case .Refresh_Token:
-		if credentials.client_id == "" ||
-		   credentials.client_secret == "" ||
-		   credentials.refresh_token == "" {
+		if credentials.client_id == "" || credentials.client_secret == "" || credentials.refresh_token == "" {
 			return "", {kind = .Invalid_Credentials}
 		}
 
@@ -197,6 +194,7 @@ access_token_body :: proc(credentials: ^Credentials, now: i64) -> (string, Error
 	case:
 		return "", {kind = .Invalid_Credentials}
 	}
+
 	return body, {}
 }
 
@@ -206,17 +204,20 @@ access_token_store :: proc(client: ^Client, now: i64, data: []u8) -> (string, Er
 	}
 
 	value, je := decode_json(data)
+
 	if je != .None {
 		return "", {kind = .Invalid_Response}
 	}
 
 	defer json.destroy_value(value)
 	object, object_ok := value.(json.Object)
+
 	if !object_ok {
 		return "", {kind = .Invalid_Response}
 	}
 
 	token, token_ok := object["access_token"].(json.String)
+
 	defer if token_ok {
 		crypto.zero_explicit(raw_data(token), len(token))
 	}
@@ -234,56 +235,65 @@ access_token_store :: proc(client: ^Client, now: i64, data: []u8) -> (string, Er
 	}
 
 	allocator := client.cache_allocator
+
 	if allocator.procedure == nil {
 		allocator = runtime.heap_allocator()
 	}
 
 	owned, allocation_error := strings.clone(token, allocator)
+
 	if allocation_error != nil {
 		return "", {kind = .Allocation_Failed}
 	}
 
 	client_token_clear(client)
-	client.access_token, client.expires_at, client.token_allocator =
-		owned, now + lifetime, allocator
+	client.access_token, client.expires_at, client.token_allocator = owned, now + lifetime, allocator
+
 	return client.access_token, {}
 }
 
 // Writes are not replayed, including 401, cancellation, transport failure,
 // a transient hint, and an unknown write effect. Reconcile an ambiguous
 // mutation before any caller-chosen retry.
-authenticated_request :: proc(
-	client: ^Client,
-	request: http.Request,
-	now: i64,
-) -> (
-	network_client.Response,
-	Error,
-) {
+authenticated_request :: proc(client: ^Client, request: http.Request, now: i64) -> (network_client.Response, Error) {
 	if error := quota_request_check(client, request.url, now); error.kind != .None {
 		return {}, error
 	}
+
 	started := time.tick_now()
 	token, ae := access_token(client, now)
+
 	if ae.kind != .None {
 		return {}, ae
 	}
 
-	if !bearer_valid(token) {return {}, {kind = .Invalid_Credentials}}
-	if len(request.headers) > http.MAX_HEADERS ||
-	   (len(request.headers) > 0 && raw_data(request.headers) == nil) {
+	if !bearer_valid(token) {
+		return {}, {kind = .Invalid_Credentials}
+	}
+
+	if len(request.headers) > http.MAX_HEADERS || (len(request.headers) > 0 && raw_data(request.headers) == nil) {
 		return {}, {kind = .Invalid_Request}
 	}
-	authorization, allocation_error := make([]u8, 7+len(token))
-	if allocation_error != nil {return {}, google_allocation_error(.Not_Sent, 0)}
+
+	authorization, allocation_error := make([]u8, 7 + len(token))
+
+	if allocation_error != nil {
+		return {}, google_allocation_error(.Not_Sent, 0)
+	}
+
 	defer {
 		crypto.zero_explicit(raw_data(authorization), len(authorization))
 		delete(authorization)
 	}
+
 	copy(authorization[:7], "Bearer ")
 	copy(authorization[7:], token)
-	headers, headers_error := make([]http.Header, len(request.headers)+1)
-	if headers_error != nil {return {}, google_allocation_error(.Not_Sent, 0)}
+	headers, headers_error := make([]http.Header, len(request.headers) + 1)
+
+	if headers_error != nil {
+		return {}, google_allocation_error(.Not_Sent, 0)
+	}
+
 	defer delete(headers)
 
 	copy(headers, request.headers)
@@ -293,12 +303,14 @@ authenticated_request :: proc(
 	authenticated.headers = headers
 
 	response, he := client_http(client, authenticated)
+
 	if he.kind != .None {
 		return {}, {kind = .HTTP_Failed, http = he}
 	}
 
 	if response.status < 200 || response.status >= 300 {
 		err := quota_response_error(client, response.status, response.body, now, started)
+
 		if response.status == 401 {
 			client_token_clear(client)
 		}
@@ -310,16 +322,11 @@ authenticated_request :: proc(
 	return response, {}
 }
 
-client_http :: proc(
-	client: ^Client,
-	request: http.Request,
-) -> (
-	network_client.Response,
-	network_client.HTTP_Error,
-) {
+client_http :: proc(client: ^Client, request: http.Request) -> (network_client.Response, network_client.HTTP_Error) {
 	config := client.http_config
 	// Never forward credentials or bearer tokens through a redirect.
 	config.max_redirects, config.allow_http = 0, false
+
 	if client.execute != nil {
 		return client.execute(request, config, context.allocator)
 	}
@@ -329,6 +336,7 @@ client_http :: proc(
 
 status_error :: proc(status: int) -> Error {
 	kind: Error_Kind = .API_Failed
+
 	switch status {
 	case 401:
 		kind = .Unauthorized
@@ -337,6 +345,7 @@ status_error :: proc(status: int) -> Error {
 	case 429:
 		kind = .Rate_Limited
 	}
+
 	return {kind = kind, status = status}
 }
 
@@ -356,6 +365,7 @@ bearer_valid :: proc(token: string) -> bool {
 			return false
 		}
 	}
+
 	return true
 }
 
@@ -365,6 +375,7 @@ bearer_valid :: proc(token: string) -> bool {
 url_component :: proc(text: string) -> string {
 	buffer := make([]u8, url_component_size(text))
 	url_component_write(buffer, text)
+
 	return string(buffer)
 }
 
@@ -374,9 +385,11 @@ url_unreserved :: proc(c: u8) -> bool {
 
 url_component_size :: proc(text: string) -> int {
 	size := 0
+
 	for c in transmute([]u8)text {
 		size += 1 if url_unreserved(c) else 3
 	}
+
 	return size
 }
 
@@ -385,6 +398,7 @@ url_component_write :: proc(destination: []u8, text: string) -> int {
 	assert(len(destination) >= url_component_size(text))
 	hex := "0123456789ABCDEF"
 	at := 0
+
 	for c in transmute([]u8)text {
 		if url_unreserved(c) {
 			destination[at] = c
@@ -394,6 +408,7 @@ url_component_write :: proc(destination: []u8, text: string) -> int {
 			at += 3
 		}
 	}
+
 	return at
 }
 
@@ -409,10 +424,11 @@ decode_json :: proc(data: []u8) -> (json.Value, json.Error) {
 	// the same tokenizer keeps escaped strings and exponent syntax intact.
 	tokens := json.make_tokenizer(cast(string)data, .JSON, true)
 	previous: json.Token_Kind
+
 	for {
 		token, token_error := json.get_token(&tokens)
-		if token.kind == .EOF &&
-		   (token_error == .None || token_error == .EOF) {
+
+		if token.kind == .EOF && (token_error == .None || token_error == .EOF) {
 			break
 		}
 
@@ -425,6 +441,7 @@ decode_json :: proc(data: []u8) -> (json.Value, json.Error) {
 		if previous == .Comma && (token.kind == .Close_Brace || token.kind == .Close_Bracket) {
 			return json.Null(nil), .Unexpected_Token
 		}
+
 		previous = token.kind
 
 		#partial switch token.kind {
@@ -447,6 +464,7 @@ decode_json :: proc(data: []u8) -> (json.Value, json.Error) {
 
 	parser := json.make_parser(data, .JSON, true)
 	value, err := json.parse_value(&parser)
+
 	if err != .None {
 		return value, err
 	}
@@ -459,41 +477,71 @@ decode_json :: proc(data: []u8) -> (json.Value, json.Error) {
 	return value, .None
 }
 
-Quota_Target :: enum {Sheets, All}
+Quota_Target :: enum {
+	Sheets,
+	All,
+}
 
 // The caller owns this stable cell and chooses the cooldown policy. A gate does
 // not serialize Client's token cache, schedule retries, or retain request data.
 Quota_Gate :: struct {
-	mutex: sync.Mutex,
-	until_s: i64,
+	mutex:      sync.Mutex,
+	until_s:    i64,
 	cooldown_s: i64,
 }
 
 quota_gate_init :: proc(gate: ^Quota_Gate, cooldown_s: i64) -> Error {
-	if gate == nil || cooldown_s < 1 || cooldown_s > 86400 {return {kind = .Invalid_Config}}
+	if gate == nil || cooldown_s < 1 || cooldown_s > 86400 {
+		return {kind = .Invalid_Config}
+	}
+
 	sync.mutex_lock(&gate.mutex)
 	defer sync.mutex_unlock(&gate.mutex)
-	if gate.cooldown_s != 0 {return {kind = .Invalid_Config}}
+
+	if gate.cooldown_s != 0 {
+		return {kind = .Invalid_Config}
+	}
+
 	gate.cooldown_s = cooldown_s
+
 	return {}
 }
 
 quota_gate_blocked :: proc(gate: ^Quota_Gate, now_s: i64) -> bool {
-	if gate == nil || now_s < 0 {return false}
+	if gate == nil || now_s < 0 {
+		return false
+	}
+
 	sync.mutex_lock(&gate.mutex)
 	defer sync.mutex_unlock(&gate.mutex)
+
 	return now_s < gate.until_s
 }
 
 quota_gate_mark :: proc(gate: ^Quota_Gate, now_s: i64) -> Error {
-	if gate == nil {return {kind = .Invalid_Config}}
-	if now_s < 0 {return {kind = .Invalid_Time}}
+	if gate == nil {
+		return {kind = .Invalid_Config}
+	}
+
+	if now_s < 0 {
+		return {kind = .Invalid_Time}
+	}
+
 	sync.mutex_lock(&gate.mutex)
 	defer sync.mutex_unlock(&gate.mutex)
-	if gate.cooldown_s < 1 || gate.cooldown_s > 86400 {return {kind = .Invalid_Config}}
+
+	if gate.cooldown_s < 1 || gate.cooldown_s > 86400 {
+		return {kind = .Invalid_Config}
+	}
+
 	until := max(i64)
-	if now_s <= max(i64)-gate.cooldown_s {until = now_s+gate.cooldown_s}
+
+	if now_s <= max(i64) - gate.cooldown_s {
+		until = now_s + gate.cooldown_s
+	}
+
 	gate.until_s = max(gate.until_s, until)
+
 	return {}
 }
 
@@ -501,85 +549,167 @@ quota_request_check :: proc(client: ^Client, url: string, now: i64) -> Error {
 	if !now_valid(now) {
 		return {kind = .Invalid_Time}
 	}
-	if client == nil {return {kind = .Invalid_Config}}
+
+	if client == nil {
+		return {kind = .Invalid_Config}
+	}
+
 	if client.quota_target != .Sheets && client.quota_target != .All {
 		return {kind = .Invalid_Config}
 	}
+
 	gate := client.quota_gate
-	if gate == nil {return {}}
+
+	if gate == nil {
+		return {}
+	}
+
 	sync.mutex_lock(&gate.mutex)
 	defer sync.mutex_unlock(&gate.mutex)
-	if gate.cooldown_s < 1 || gate.cooldown_s > 86400 {return {kind = .Invalid_Config}}
+
+	if gate.cooldown_s < 1 || gate.cooldown_s > 86400 {
+		return {kind = .Invalid_Config}
+	}
+
 	applies := client.quota_target == .All || strings.has_prefix(url, SHEETS_URL)
-	if applies && now < gate.until_s {return {kind = .Rate_Limited, status = 429}}
+
+	if applies && now < gate.until_s {
+		return {kind = .Rate_Limited, status = 429}
+	}
+
 	return {}
 }
 
-quota_response_error :: proc(client: ^Client, status: int, body: []u8,
-	now: i64, started: time.Tick,
-) -> Error {
+quota_response_error :: proc(client: ^Client, status: int, body: []u8, now: i64, started: time.Tick) -> Error {
 	error := status_error(status)
 	error.retry_hint = retry_response_hint(body)
 	gate := client.quota_gate if client != nil else nil
 	// Provider observations share the gate; target selects admissions, not evidence.
 	if gate != nil && error.retry_hint == .Quota && now_valid(now) {
-		elapsed := clamp(i64(time.tick_since(started)/time.Second), 0, 86400)
-		mark_error := quota_gate_mark(gate, now+elapsed)
-		if mark_error.kind == .None {error.kind = .Rate_Limited}
+		elapsed := clamp(i64(time.tick_since(started) / time.Second), 0, 86400)
+		mark_error := quota_gate_mark(gate, now + elapsed)
+
+		if mark_error.kind == .None {
+			error.kind = .Rate_Limited
+		}
 	}
+
 	return error
 }
 
-Retry_Hint :: enum {None, Transient, Quota}
+Retry_Hint :: enum {
+	None,
+	Transient,
+	Quota,
+}
 MAX_ERROR_BODY_BYTES :: 65536
 MAX_ERROR_JSON_DEPTH :: 16
 
 // Hints classify provider evidence; callers decide whether an operation is safe
 // to retry. A hint never authorizes replay of an ambiguous mutation.
 retry_message_hint :: proc(message: string) -> Retry_Hint {
-	if len(message) > MAX_ERROR_BODY_BYTES {return .None}
+	if len(message) > MAX_ERROR_BODY_BYTES {
+		return .None
+	}
+
 	lower: [MAX_ERROR_BODY_BYTES]u8 = ---
+
 	for byte, index in transmute([]u8)message {
 		lower[index] = byte
-		if is_upper(byte) {lower[index] += 'a'-'A'}
+
+		if is_upper(byte) {
+			lower[index] += 'a' - 'A'
+		}
 	}
+
 	text := string(lower[:len(message)])
-	if strings.contains(text, "exhausted") || strings.contains(text, "quota") {return .Quota}
-	for marker in ([]string{"internal error", "backend error", "currently unavailable",
-		"rate limit", "timeout", "timedout", "time out", "timed out"}) {
-		if strings.contains(text, marker) {return .Transient}
+
+	if strings.contains(text, "exhausted") || strings.contains(text, "quota") {
+		return .Quota
 	}
+
+	for marker in ([]string {
+			"internal error",
+			"backend error",
+			"currently unavailable",
+			"rate limit",
+			"timeout",
+			"timedout",
+			"time out",
+			"timed out",
+		}) {
+		if strings.contains(text, marker) {
+			return .Transient
+		}
+	}
+
 	return .None
 }
 
 quota_error_depth_valid :: proc(body: []u8) -> bool {
-	if len(body) == 0 || len(body) > MAX_ERROR_BODY_BYTES {return false}
+	if len(body) == 0 || len(body) > MAX_ERROR_BODY_BYTES {
+		return false
+	}
+
 	tokens := json.make_tokenizer(string(body), .JSON, true)
 	depth := 0
-	for _ in 0..=len(body) {
+
+	for _ in 0 ..= len(body) {
 		token, error := json.get_token(&tokens)
-		if token.kind == .EOF {return depth == 0 && (error == .None || error == .EOF)}
-		if error != .None {return false}
-		#partial switch token.kind {
-		case .Open_Brace, .Open_Bracket: depth += 1
-		case .Close_Brace, .Close_Bracket: depth -= 1
+
+		if token.kind == .EOF {
+			return depth == 0 && (error == .None || error == .EOF)
 		}
-		if depth < 0 || depth > MAX_ERROR_JSON_DEPTH {return false}
+
+		if error != .None {
+			return false
+		}
+
+		#partial switch token.kind {
+		case .Open_Brace, .Open_Bracket:
+			depth += 1
+		case .Close_Brace, .Close_Bracket:
+			depth -= 1
+		}
+
+		if depth < 0 || depth > MAX_ERROR_JSON_DEPTH {
+			return false
+		}
 	}
+
 	return false
 }
 
 retry_response_hint :: proc(body: []u8) -> Retry_Hint {
-	if !quota_error_depth_valid(body) {return .None}
+	if !quota_error_depth_valid(body) {
+		return .None
+	}
+
 	value, error := decode_json(body)
 	defer json.destroy_value(value)
-	if error != .None {return .None}
+
+	if error != .None {
+		return .None
+	}
+
 	object, valid := value.(json.Object)
-	if !valid {return .None}
+
+	if !valid {
+		return .None
+	}
+
 	detail, valid_detail := object["error"].(json.Object)
-	if !valid_detail {return .None}
+
+	if !valid_detail {
+		return .None
+	}
+
 	message, valid_message := detail["message"].(json.String)
-	if !valid_message {return .None}
+
+	if !valid_message {
+		return .None
+	}
+
 	return retry_message_hint(string(message))
 }
 
