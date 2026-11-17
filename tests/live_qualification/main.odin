@@ -1,7 +1,6 @@
 package main
 
 import google "shared:google"
-import files "shared:files"
 import surf "shared:surf"
 import "core:crypto/sha2"
 import tls "core:crypto/tls"
@@ -150,7 +149,7 @@ main_run :: proc() -> Result {
  case "cleanup": action = .Cleanup
  case: return {schema = 1, reason = .Invalid_Arguments}
  }
- bytes, read_error := files.read_limited(os.args[2], 16384)
+ bytes, read_error := google.read_limited(os.args[2], 16384)
  if read_error.kind != .None {return {schema = 1, reason = .Invalid_Scope}}
  defer delete(bytes)
  hash: sha2.Context_256

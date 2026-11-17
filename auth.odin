@@ -1,6 +1,5 @@
 package google
 
-import files "../files"
 import "core:crypto"
 import "core:crypto/rsa"
 import "core:crypto/x509"
@@ -120,7 +119,7 @@ credentials_service_account_file :: proc(
 	credentials: ^Credentials,
 	path: string,
 ) -> Error {
-	data, read_error := files.read_limited(path, 65536, erase_on_failure = true)
+	data, read_error := read_limited(path, 65536, erase_on_failure = true)
 	if read_error.kind != .None {
 		if read_error.kind == .Limit_Exceeded {
 			return {kind = .Invalid_Credentials}
