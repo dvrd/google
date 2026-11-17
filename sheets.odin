@@ -1,22 +1,24 @@
 package google
 
-
 import http "../http"
 import network_client "../surf"
 import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
-import "core:slice"
 import "core:strings"
 import "core:unicode/utf8"
 
 SHEETS_URL :: "https://sheets.googleapis.com/v4/spreadsheets/"
+
+@(private, rodata)
+JSON_HEADERS := []http.Header{{"Content-Type", "application/json"}}
 
 // A Document owns its JSON tree; rows/range/cells borrow it until destroy.
 Document :: struct {
 	value:     json.Value,
 	allocator: mem.Allocator,
 }
+
 document_destroy :: proc(document: ^Document) {
 	if document == nil {
 		return
@@ -28,11 +30,13 @@ document_destroy :: proc(document: ^Document) {
 
 	document^ = {}
 }
+
 Values :: struct {
 	document: Document,
 	range:    string,
 	rows:     json.Array,
 }
+
 values_destroy :: proc(values: ^Values) {
 	if values == nil {
 		return
@@ -47,10 +51,12 @@ Value_Render :: enum {
 	Unformatted,
 	Formula,
 }
+
 Value_Input :: enum {
 	Raw,
 	User_Entered,
 }
+
 // Send exact monetary decimal strings when precision must survive JSON. An
 // integer is also exact; floating-point cells are an explicit caller choice.
 Cell :: union {
@@ -59,10 +65,12 @@ Cell :: union {
 	f64,
 	bool,
 }
+
 Value_Update :: struct {
 	range:  string,
 	values: [][]Cell,
 }
+
 Write_Result :: struct {
 	updated_rows,
 	updated_columns,
@@ -132,7 +140,6 @@ sheets_values_decode :: proc(document: Document) -> (Values, Error) {
 		if !name_ok || name != "ROWS" {
 			return {}, {kind = .Invalid_Response}
 		}
-
 	}
 
 	rows: json.Array
@@ -159,7 +166,6 @@ sheets_values_decode :: proc(document: Document) -> (Values, Error) {
 			if _, is_object := cell.(json.Object); is_object {
 				return {}, {kind = .Invalid_Response}
 			}
-
 		}
 	}
 	return {
@@ -168,6 +174,7 @@ sheets_values_decode :: proc(document: Document) -> (Values, Error) {
 		rows = rows,
 	}, {}
 }
+
 // Missing trailing rows/cells are normal in Sheets values responses.
 sheets_cell :: proc(
 	values: ^Values,
@@ -213,7 +220,6 @@ sheets_values_write :: proc(
 			if len(row) == 0 {
 				return {}, {kind = .Invalid_Request}
 			}
-
 		}
 	}
 	mode: string
@@ -245,9 +251,7 @@ sheets_values_write :: proc(
 		{
 			method = .POST,
 			url = url,
-			headers = []http.Header {
-				{"Content-Type", "application/json"},
-			},
+			headers = JSON_HEADERS,
 			body = body,
 		},
 		now,
@@ -291,13 +295,13 @@ sheets_write_result_decode :: proc(
 		if !id_ok || returned_id != spreadsheet_id {
 			return {}, {kind = .Invalid_Response}
 		}
-
 	} else {
 		return {}, {kind = .Invalid_Response}
 	}
 
 	return result, {}
 }
+
 sheets_metadata :: proc(
 	client: ^Client,
 	spreadsheet_id: string,
@@ -361,7 +365,6 @@ sheets_batch_update :: proc(
 		if _, ok := request.(json.Object); !ok {
 			return {}, {kind = .Invalid_Request}
 		}
-
 	}
 	url := fmt.aprintf(
 		"%s%s:batchUpdate",
@@ -374,9 +377,7 @@ sheets_batch_update :: proc(
 		{
 			method = .POST,
 			url = url,
-			headers = []http.Header {
-				{"Content-Type", "application/json"},
-			},
+			headers = JSON_HEADERS,
 			body = body,
 		},
 		now,
@@ -422,20 +423,20 @@ sheets_request :: proc(
 
 	return {value = value, allocator = context.allocator}, {}
 }
+
 spreadsheet_id_valid :: proc(id: string) -> bool {
 	if len(id) == 0 || len(id) > 256 {
 		return false
 	}
 
 	for c in id {
-		switch c {
-		case 'a'..='z', 'A'..='Z', '0'..='9', '-', '_':
-		case:
+		if !is_alphanumeric(c) && c != '-' && c != '_' {
 			return false
 		}
 	}
 	return true
 }
+
 range_valid :: proc(range: string) -> bool {
 	if len(range) == 0 ||
 	   len(range) > 2048 ||
@@ -447,7 +448,6 @@ range_valid :: proc(range: string) -> bool {
 		if c < 32 || c == 127 {
 			return false
 		}
-
 	}
 	return true
 }
@@ -507,6 +507,7 @@ a1_range :: proc(
 		row + rows - 1,
 	), {}
 }
+
 column_letters :: proc(number: int) -> string {
 	buffer: [16]u8
 	at, n := len(buffer), number

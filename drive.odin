@@ -5,7 +5,6 @@ import network_client "../surf"
 import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
-import surf "../surf"
 
 DRIVE_SCOPE :: "https://www.googleapis.com/auth/drive"
 DRIVE_FILES_URL :: "https://www.googleapis.com/drive/v3/files"
@@ -128,33 +127,8 @@ drive_file_create :: proc(
 			method = .POST,
 			url = DRIVE_FILES_URL +
 			"?supportsAllDrives=true&fields=id,name,webViewLink,appProperties",
-			headers = []http.Header {
-				{"Content-Type", "application/json"},
-			},
+			headers = JSON_HEADERS,
 			body = body,
-		},
-		now,
-	)
-}
-
-drive_folder_create :: proc(
-	client: ^Client,
-	name, parent_id: string,
-	now: i64,
-) -> (
-	Document,
-	Error,
-) {
-	if !spreadsheet_id_valid(parent_id) {
-		return {}, {kind = .Invalid_Request}
-	}
-
-	return drive_file_create(
-		client,
-		{
-			name = name,
-			mimeType = DRIVE_FOLDER_MIME,
-			parents = []string{parent_id},
 		},
 		now,
 	)
@@ -176,7 +150,7 @@ drive_file_upload :: proc(
 	metadata: Drive_Metadata,
 	content: []u8,
 	now: i64,
-	content_mime:string="",
+	content_mime: string = "",
 ) -> (
 	Document,
 	Error,
@@ -269,34 +243,25 @@ drive_file_update :: proc(
 	}
 
 	defer delete(body)
-	url := fmt.aprintf(
-		"%s/%s?supportsAllDrives=true&fields=id,name,parents,webViewLink,appProperties",
-		DRIVE_FILES_URL,
-		file_id,
+	url := strings.concatenate(
+		{
+			DRIVE_FILES_URL,
+			"/",
+			file_id,
+			"?supportsAllDrives=true&fields=id,name,parents,webViewLink,appProperties",
+			"&addParents=" if add_parent != "" else "",
+			add_parent,
+			"&removeParents=" if remove_parent != "" else "",
+			remove_parent,
+		},
 	)
 	defer delete(url)
-	parents := ""
-	if add_parent != "" {
-		parents = fmt.aprintf("&addParents=%s", add_parent)
-	}
-
-	defer delete(parents)
-	removed := ""
-	if remove_parent != "" {
-		removed = fmt.aprintf("&removeParents=%s", remove_parent)
-	}
-
-	defer delete(removed)
-	full_url := fmt.aprintf("%s%s%s", url, parents, removed)
-	defer delete(full_url)
 	return sheets_request(
 		client,
 		{
 			method = .PATCH,
-			url = full_url,
-			headers = []http.Header {
-				{"Content-Type", "application/json"},
-			},
+			url = url,
+			headers = JSON_HEADERS,
 			body = body,
 		},
 		now,
@@ -337,9 +302,7 @@ drive_file_trash :: proc(
 		{
 			method = .PATCH,
 			url = url,
-			headers = []http.Header {
-				{"Content-Type", "application/json"},
-			},
+			headers = JSON_HEADERS,
 			body = body,
 		},
 		now,
@@ -376,9 +339,7 @@ drive_file_copy :: proc(
 		{
 			method = .POST,
 			url = url,
-			headers = []http.Header {
-				{"Content-Type", "application/json"},
-			},
+			headers = JSON_HEADERS,
 			body = body,
 		},
 		now,
@@ -475,10 +436,10 @@ drive_operation_select :: proc(files: json.Array, found_id: ^string) -> Error {
 drive_document_export_text :: proc(
 	client: ^Client, file_id: string, now: i64,
 ) -> (network_client.Response, Error) {
-	if !spreadsheet_id_valid(file_id){return {},{kind=.Invalid_Request}}
+	if !spreadsheet_id_valid(file_id) {return {}, {kind = .Invalid_Request}}
 	url := fmt.aprintf("%s/%s/export?mimeType=text%%2Fplain", DRIVE_FILES_URL, file_id)
 	defer delete(url)
-	return authenticated_request(client,{method=.GET,url=url},now)
+	return authenticated_request(client, {method = .GET, url = url}, now)
 }
 
 DRIVE_PAGE_FILES_MAX :: 1000
@@ -490,7 +451,7 @@ DRIVE_PERMISSION_BODY_MAX :: 65536
 
 // Provider parse/clone allocation failures preserve whether an HTTP response
 // was already received; this does not authorize any request replay.
-google_allocation_error :: proc(effect: surf.HTTP_Write_Effect, status: int) -> Error {
+google_allocation_error :: proc(effect: network_client.HTTP_Write_Effect, status: int) -> Error {
 	return {kind = .Allocation_Failed, status = status, http = {
 		kind = .Allocation_Failed, allocation = .Out_Of_Memory,
 		phase = .Read if effect == .Response_Received else .Admission,
@@ -543,8 +504,8 @@ drive_public_reader_page :: proc(document: ^Document) -> (bool, string, Error) {
 	return present, string(next), {}
 }
 
-// URL backing is exact-sized and owned. Opaque continuation bytes are encoded
-// without extra allocations, including zero bytes and non-ASCII bytes.
+// URL backing is exact-sized and owned; the opaque continuation token is
+// encoded in place.
 drive_permission_url :: proc(file_id, token: string, create: bool) -> ([]u8, Error) {
 	if !spreadsheet_id_valid(file_id) || len(token) > DRIVE_PAGE_TOKEN_BYTES_MAX {
 		return nil, {kind = .Invalid_Request}
@@ -552,7 +513,7 @@ drive_permission_url :: proc(file_id, token: string, create: bool) -> ([]u8, Err
 	suffix := "/permissions?pageSize=100&supportsAllDrives=true&"+
 		"fields=nextPageToken,permissions(id,type,role,deleted)&pageToken="
 	if create {suffix = "/permissions?supportsAllDrives=true&fields=id,type,role"}
-	encoded_size := drive_component_size(token)
+	encoded_size := url_component_size(token)
 	storage, allocation_error := make([]u8,
 		len(DRIVE_FILES_URL)+1+len(file_id)+len(suffix)+encoded_size)
 	if allocation_error != nil {return nil, google_allocation_error(.Not_Sent, 0)}
@@ -560,14 +521,9 @@ drive_permission_url :: proc(file_id, token: string, create: bool) -> ([]u8, Err
 	storage[at] = '/'; at += 1
 	at += copy(storage[at:], file_id)
 	at += copy(storage[at:], suffix)
-	at += drive_component_write(storage[at:], token)
+	at += url_component_write(storage[at:], token)
 	assert(at == len(storage))
 	return storage, {}
-}
-
-drive_permission_unreserved :: proc(byte: u8) -> bool {
-	return byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' ||
-		byte >= '0' && byte <= '9' || byte == '-' || byte == '_' || byte == '.' || byte == '~'
 }
 
 drive_permission_request :: proc(client: ^Client, file_id, token: string,
@@ -580,11 +536,11 @@ drive_permission_request :: proc(client: ^Client, file_id, token: string,
 	if create {
 		request.method = .POST
 		request.body = transmute([]u8)string(`{"role":"reader","type":"anyone"}`)
-		request.headers = []http.Header{{"Content-Type", "application/json"}}
+		request.headers = JSON_HEADERS
 	}
 	response, error := authenticated_request(client, request, now)
 	if error.kind != .None {return {}, 0, error}
-	defer surf.response_destroy(&response)
+	defer network_client.response_destroy(&response)
 	// Reuse the allocation-free 64KiB/16-level JSON structure preflight.
 	if !quota_error_depth_valid(response.body) {
 		return {}, response.status, {kind = .Invalid_Response, status = response.status}
@@ -606,7 +562,7 @@ drive_public_reader_present :: proc(client: ^Client, file_id: string,
 ) -> (bool, Error) {
 	if !spreadsheet_id_valid(file_id) {return false, {kind = .Invalid_Request}}
 	token := ""
-	defer {delete(token)}
+	defer delete(token)
 	for _ in 0..<DRIVE_PERMISSION_PAGES_MAX {
 		document, status, error := drive_permission_request(client, file_id, token, now, false)
 		if error.kind != .None {return false, error}
@@ -649,38 +605,15 @@ drive_list_url :: proc(query, token: string) -> ([]u8, Error) {
 	suffix := "&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true&"+
 		"fields=nextPageToken,incompleteSearch,"+
 		"files(id,name,mimeType,parents,webViewLink,appProperties,trashed)"
-	size := len(prefix)+drive_component_size(query)+len(middle)+
-		drive_component_size(token)+len(suffix)
+	size := len(prefix)+url_component_size(query)+len(middle)+
+		url_component_size(token)+len(suffix)
 	storage, allocation_error := make([]u8, size)
 	if allocation_error != nil {return nil, google_allocation_error(.Not_Sent, 0)}
 	at := copy(storage, prefix)
-	at += drive_component_write(storage[at:], query)
+	at += url_component_write(storage[at:], query)
 	at += copy(storage[at:], middle)
-	at += drive_component_write(storage[at:], token)
+	at += url_component_write(storage[at:], token)
 	at += copy(storage[at:], suffix)
 	assert(at == len(storage))
 	return storage, {}
-}
-
-drive_component_size :: proc(text: string) -> int {
-	assert(len(text) <= DRIVE_QUERY_BYTES_MAX)
-	size := 0
-	for byte in transmute([]u8)text {
-		size += 1 if drive_permission_unreserved(byte) else 3
-	}
-	return size
-}
-
-drive_component_write :: proc(destination: []u8, text: string) -> int {
-	assert(len(destination) >= drive_component_size(text))
-	hex := "0123456789ABCDEF"
-	at := 0
-	for byte in transmute([]u8)text {
-		if drive_permission_unreserved(byte) {destination[at] = byte; at += 1}
-		else {
-			destination[at], destination[at+1], destination[at+2] = '%', hex[byte>>4], hex[byte&15]
-			at += 3
-		}
-	}
-	return at
 }

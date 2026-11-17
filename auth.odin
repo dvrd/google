@@ -19,7 +19,7 @@ Credential_Kind :: enum {
 
 Credentials :: struct {
 	kind:                                    Credential_Kind,
-	scope:string,
+	scope:                                   string,
 	client_email, private_key_id:            string,
 	client_id, client_secret, refresh_token: string,
 	signing_key:                             rsa.Private_Key,
@@ -268,6 +268,7 @@ service_assertion_sign :: proc(
 	defer delete(signature64)
 	return fmt.aprintf("%s.%s", unsigned, signature64), {}
 }
+
 credential_text_valid :: proc(text: string) -> bool {
 	if text == "" || len(text) > 16384 {
 		return false
@@ -289,7 +290,7 @@ service_key_decode :: proc(
 	key: ^rsa.Private_Key,
 	encoded: string,
 ) -> Error {
-	if key == nil || len(encoded) == 0 || len(encoded) > 65536 {return {kind=.Invalid_Private_Key}}
+	if key == nil || len(encoded) == 0 || len(encoded) > 65536 {return {kind = .Invalid_Private_Key}}
 	block, rest, pe := pem.decode(transmute([]u8)encoded)
 	if pe != nil || block == nil {
 		return {kind = .Invalid_Private_Key}
@@ -301,31 +302,36 @@ service_key_decode :: proc(
 		return {kind = .Invalid_Private_Key}
 	}
 
-	return service_key_import_checked(key,block.data[:],x509.parse_pkcs8_rsa)
+	return service_key_import_checked(key, block.data[:], x509.parse_pkcs8_rsa)
 }
 
 // Deprecated: retained for existing vendored callers. New callers can use the
 // core parser directly; Google's modulus-strength policy remains here.
-service_rsa_decode :: proc(key:^rsa.Private_Key,der:[]u8)->Error {
-	return service_key_import_checked(key,der,x509.parse_pkcs1_rsa)
+service_rsa_decode :: proc(key: ^rsa.Private_Key, der: []u8) -> Error {
+	return service_key_import_checked(key, der, x509.parse_pkcs1_rsa)
 }
 
 @(private)
-service_key_import_checked :: proc(key:^rsa.Private_Key,der:[]u8,parse:proc(^rsa.Private_Key,[]u8)->x509.Private_Key_Error)->Error {
-	if key == nil {return {kind=.Invalid_Private_Key}}
-	candidate:rsa.Private_Key
+service_key_import_checked :: proc(
+	key: ^rsa.Private_Key,
+	der: []u8,
+	parse: proc(_: ^rsa.Private_Key, _: []u8) -> x509.Private_Key_Error,
+) -> Error {
+	if key == nil {return {kind = .Invalid_Private_Key}}
+	candidate: rsa.Private_Key
 	defer rsa.private_key_clear(&candidate)
-	if error:=parse(&candidate,der);error.kind != .None {
-		return {kind=.Invalid_Private_Key}
+	if error := parse(&candidate, der); error.kind != .None {
+		return {kind = .Invalid_Private_Key}
 	}
-	// Preserve Google's existing256–512-byte modulus policy independently of
+	// Preserve Google's existing 256-512-byte modulus policy independently of
 	// the core importer's broader native RSA range. A rejection leaves key intact.
-	key_size:=rsa.private_key_size(&candidate)
-	if key_size<256 || key_size>512 {return {kind=.Invalid_Private_Key}}
+	key_size := rsa.private_key_size(&candidate)
+	if key_size < 256 || key_size > 512 {return {kind = .Invalid_Private_Key}}
 	rsa.private_key_clear(key)
-	rsa.private_key_set(key,&candidate)
+	rsa.private_key_set(key, &candidate)
 	return {}
 }
+
 // Scope changes require a separate/cleared client token cache. Existing Sheets
 // callers keep their default; Drive providers request only their explicit scope.
 credentials_set_scope :: proc(credentials: ^Credentials, scope: string) -> Error {

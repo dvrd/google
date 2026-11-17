@@ -8,7 +8,6 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
 import "core:os"
-import "core:slice"
 import "core:strings"
 import "core:time"
 import "core:strconv"
@@ -250,6 +249,7 @@ access_token_store :: proc(client: ^Client, now: i64, data: []u8) -> (string, Er
 		owned, now + lifetime, allocator
 	return client.access_token, {}
 }
+
 // Writes are not replayed, including 401, cancellation, transport failure,
 // a transient hint, and an unknown write effect. Reconcile an ambiguous
 // mutation before any caller-chosen retry.
@@ -271,7 +271,7 @@ authenticated_request :: proc(
 	}
 
 	if !bearer_valid(token) {return {}, {kind = .Invalid_Credentials}}
-	if len(request.headers) < 0 || len(request.headers) > http.MAX_HEADERS ||
+	if len(request.headers) > http.MAX_HEADERS ||
 	   (len(request.headers) > 0 && raw_data(request.headers) == nil) {
 		return {}, {kind = .Invalid_Request}
 	}
@@ -324,15 +324,20 @@ client_http :: proc(
 
 	return network_client.execute(request, config)
 }
+
 status_error :: proc(status: int) -> Error {
 	kind: Error_Kind = .API_Failed
-	switch status {case 401:
-		kind = .Unauthorized; case 403:
-		kind = .Forbidden; case 429:
+	switch status {
+	case 401:
+		kind = .Unauthorized
+	case 403:
+		kind = .Forbidden
+	case 429:
 		kind = .Rate_Limited
 	}
 	return {kind = kind, status = status}
 }
+
 bearer_valid :: proc(token: string) -> bool {
 	if len(token) == 0 || len(token) > 8192 {
 		return false
@@ -348,26 +353,40 @@ bearer_valid :: proc(token: string) -> bool {
 
 // RFC3986 component encoding works for URL path/query components and form
 // values. Space is encoded as %20 and '+' never acquires form-space semantics.
+// The result is exact-sized and owned, so no intermediate copy of a secret exists.
 url_component :: proc(text: string) -> string {
-	buffer := make([]u8, len(text) * 3)
-	defer {
-		crypto.zero_explicit(raw_data(buffer), len(buffer))
-		delete(buffer)
-	}
+	buffer := make([]u8, url_component_size(text))
+	url_component_write(buffer, text)
+	return string(buffer)
+}
 
+url_unreserved :: proc(c: u8) -> bool {
+	return is_alphanumeric(c) || c == '-' || c == '_' || c == '.' || c == '~'
+}
+
+url_component_size :: proc(text: string) -> int {
+	size := 0
+	for c in transmute([]u8)text {
+		size += 1 if url_unreserved(c) else 3
+	}
+	return size
+}
+
+// Encodes without allocating, including zero bytes and non-ASCII bytes.
+url_component_write :: proc(destination: []u8, text: string) -> int {
+	assert(len(destination) >= url_component_size(text))
 	hex := "0123456789ABCDEF"
 	at := 0
 	for c in transmute([]u8)text {
-		switch c {
-		case 'a'..='z', 'A'..='Z', '0'..='9', '-', '_', '.', '~':
-			buffer[at] = c; at += 1
-		case:
-			buffer[at], buffer[at + 1], buffer[at + 2] =
-				'%', hex[c >> 4], hex[c & 15]; at += 3
+		if url_unreserved(c) {
+			destination[at] = c
+			at += 1
+		} else {
+			destination[at], destination[at + 1], destination[at + 2] = '%', hex[c >> 4], hex[c & 15]
+			at += 3
 		}
 	}
-
-	return strings.clone(cast(string)buffer[:at])
+	return at
 }
 
 // core:encoding/json validates a single value but does not require EOF. API
@@ -470,11 +489,6 @@ quota_gate_mark :: proc(gate: ^Quota_Gate, now_s: i64) -> Error {
 	return {}
 }
 
-quota_client_gate :: proc(client: ^Client) -> ^Quota_Gate {
-	if client == nil {return nil}
-	return client.quota_gate
-}
-
 quota_request_check :: proc(client: ^Client, url: string, now: i64) -> Error {
 	if now < 0 || now > max(i64)-86400 {return {kind = .Invalid_Time}}
 	if client == nil {return {kind = .Invalid_Config}}
@@ -496,7 +510,7 @@ quota_response_error :: proc(client: ^Client, status: int, body: []u8,
 ) -> Error {
 	error := status_error(status)
 	error.retry_hint = retry_response_hint(body)
-	gate := quota_client_gate(client)
+	gate := client.quota_gate if client != nil else nil
 	// Provider observations share the gate; target selects admissions, not evidence.
 	if gate != nil && error.retry_hint == .Quota &&
 	   now >= 0 && now <= max(i64)-86400 {
