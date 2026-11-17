@@ -532,7 +532,7 @@ retry_message_hint :: proc(message: string) -> Retry_Hint {
 	lower: [MAX_ERROR_BODY_BYTES]u8
 	for byte, index in transmute([]u8)message {
 		lower[index] = byte
-		if byte >= 'A' && byte <= 'Z' {lower[index] += 'a'-'A'}
+		if is_upper(byte) {lower[index] += 'a'-'A'}
 	}
 	text := string(lower[:len(message)])
 	if strings.contains(text, "exhausted") || strings.contains(text, "quota") {return .Quota}

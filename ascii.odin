@@ -20,3 +20,8 @@ is_digit :: proc(c: $T) -> bool where T == u8 || T == rune {
 is_alphanumeric :: proc(c: $T) -> bool where T == u8 || T == rune {
 	return is_alpha(c) || is_digit(c)
 }
+
+@(private)
+is_upper :: proc(c: $T) -> bool where T == u8 || T == rune {
+	return c >= 'A' && c <= 'Z'
+}
