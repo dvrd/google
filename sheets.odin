@@ -1,6 +1,5 @@
 package google
 
-import ascii "../ascii"
 
 import http "../http"
 import network_client "../surf"
@@ -429,12 +428,11 @@ spreadsheet_id_valid :: proc(id: string) -> bool {
 	}
 
 	for c in id {
-		if ascii.is_alphanumeric(c) ||
-		   slice.contains([]type_of(c){'-', '_'}, c) {
-			continue
+		switch c {
+		case 'a'..='z', 'A'..='Z', '0'..='9', '-', '_':
+		case:
+			return false
 		}
-
-		return false
 	}
 	return true
 }

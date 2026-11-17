@@ -1,6 +1,5 @@
 package google
 
-import ascii "../ascii"
 import http "../http"
 import network_client "../surf"
 import "base:runtime"
@@ -359,10 +358,10 @@ url_component :: proc(text: string) -> string {
 	hex := "0123456789ABCDEF"
 	at := 0
 	for c in transmute([]u8)text {
-		if ascii.is_alphanumeric(c) ||
-		   slice.contains([]u8{'-', '_', '.', '~'}, c) {
+		switch c {
+		case 'a'..='z', 'A'..='Z', '0'..='9', '-', '_', '.', '~':
 			buffer[at] = c; at += 1
-		} else {
+		case:
 			buffer[at], buffer[at + 1], buffer[at + 2] =
 				'%', hex[c >> 4], hex[c & 15]; at += 3
 		}
