@@ -16,6 +16,9 @@ if [ "$has_shared" = false ]; then
     fi
     set -- "-collection:shared=$(dirname -- "$library_root")" "$@"
 fi
-for package in tests tests/live_qualification tests/live_qualification/controller/tests; do
+for package in tests tests/live_qualification; do
     "${ODIN:-odin}" test "$root/$package" -out:"$work/tests" "$@"
 done
+# The controller forks real children while other cases hold flock guards: serial only.
+"${ODIN:-odin}" test "$root/tests/live_qualification/controller/tests" -out:"$work/tests" \
+    -define:ODIN_TEST_THREADS=1 "$@"

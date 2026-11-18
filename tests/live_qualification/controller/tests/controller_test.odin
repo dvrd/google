@@ -10,6 +10,10 @@ import p "core:sys/posix"
 import "core:testing"
 import "core:time"
 
+// A forked child holds a copy of every open owner.lock until it execs, so a
+// case that forks must not overlap one that takes a state-directory lock.
+#assert(#config(ODIN_TEST_THREADS, 0) == 1, "Run with -define:ODIN_TEST_THREADS=1")
+
 Fixture :: struct {
 	root, credential: string,
 	args:             q.Args,
