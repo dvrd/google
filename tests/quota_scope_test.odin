@@ -260,7 +260,7 @@ google_least_privilege_scopes_are_exact_and_failure_preserves_owned_credentials 
 google_scoped_file_load_is_atomic_and_signs_only_selected_permissions :: proc(t: ^testing.T) {
 	encoded, pem_error := pem.encode("PRIVATE KEY", #load("testdata/import_rsa_openssl_2048.der"))
 
-	if !testing.expect_value(t, pem_error, .None) {
+	if !testing.expect_value(t, pem_error, nil) {
 		return
 	}
 

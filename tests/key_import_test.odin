@@ -14,7 +14,7 @@ google_native_key_import_preserves_existing_key_on_bad_input_and_oom :: proc(t: 
 	defer free(key)
 	defer rsa.private_key_clear(key)
 	encoded, encode_error := pem.encode("PRIVATE KEY", #load("testdata/import_rsa_openssl_2048.der"))
-	assert(encode_error == .None)
+	assert(encode_error == nil)
 	defer delete(encoded)
 	defer crypto.zero_explicit(raw_data(encoded), len(encoded))
 	assert(google.service_key_decode(key, string(encoded)).kind == .None)
