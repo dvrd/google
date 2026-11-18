@@ -1,6 +1,6 @@
 package tests
 
-import google ".."
+import google "shared:google"
 import http "shared:http"
 import surf "shared:surf"
 import "core:encoding/json"

@@ -1,6 +1,6 @@
 package tests
 
-import google ".."
+import google "shared:google"
 import "core:fmt"
 import "core:mem"
 import "core:os"

@@ -1,6 +1,6 @@
 package tests
 
-import google ".."
+import google "shared:google"
 import "core:crypto"
 import "core:crypto/rsa"
 import "core:encoding/pem"

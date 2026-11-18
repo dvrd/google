@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+dependencies=${WEBTOOLS_SHARED:-$HOME/dev/oss/Odin/shared}
 compiler=${ODIN:-odin}
 while (($#)); do
     case $1 in
@@ -13,9 +14,11 @@ trap 'rm -rf -- "$work"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 mkdir "$work/shared" "$work/consumer"
-for package in google files surf http websocket async; do
+for package in google surf http websocket async; do
+    source=$dependencies/$package
+    [[ "$package" != google ]] || source=$root/src
     mkdir "$work/shared/$package"
-    tar -C "$root/$package" --exclude=.git --exclude=__pycache__ --exclude='*.pyc' -cf - . |
+    tar -C "$source" --exclude=.git --exclude=__pycache__ --exclude='*.pyc' -cf - . |
         tar -C "$work/shared/$package" -xf -
 done
 cat > "$work/consumer/main.odin" <<'ODIN'
@@ -31,6 +34,6 @@ ODIN
 shared="-collection:shared=$work/shared"
 "$compiler" build "$work/consumer" -thread-count:1 -warnings-as-errors "$shared" -out:"$work/consumer.bin"
 "$work/consumer.bin"
-"$compiler" test "$work/shared/google/tests" -thread-count:1 -warnings-as-errors "$shared" \
+"$compiler" test "$root/tests" -thread-count:1 -warnings-as-errors "$shared" \
     -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/tests.bin"
 printf '%s\n' 'Clean vendored Google consumer and offline fixtures passed.'
