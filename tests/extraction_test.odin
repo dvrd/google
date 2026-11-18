@@ -1,8 +1,8 @@
 package tests
 
 import google ".."
-import http "../../http"
-import surf "../../surf"
+import http "shared:http"
+import surf "shared:surf"
 import "core:encoding/json"
 import "core:mem"
 import "core:os"

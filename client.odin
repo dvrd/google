@@ -1,7 +1,7 @@
 package google
 
-import http "../http"
-import network_client "../surf"
+import http "shared:http"
+import network_client "shared:surf"
 import "base:runtime"
 import "core:crypto"
 import "core:encoding/json"
