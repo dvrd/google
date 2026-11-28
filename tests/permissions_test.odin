@@ -173,7 +173,7 @@ google_listing_rejects_incomplete_repeated_and_oversized_pages :: proc(t: ^testi
 	}
 
 	defer json.destroy_value(document.value.(json.Object))
-	testing.expect_value(t, google.drive_files_page_validate(&document, "").kind, .Invalid_Response)
+	testing.expect_value(t, google.drive_files_page_validate(&document, "").kind, .Limit_Exceeded)
 }
 
 Permission_Fault :: struct {

@@ -207,9 +207,9 @@ cells_read :: proc(client: ^google.Client, scope: Scope, run_id: string, now: i6
 		return {reason = .Foreign_Cell, cells = .Foreign}
 	}
 
-	row, row_ok := values.rows[0].(json.Array)
+	row := values.rows[0]
 
-	if !row_ok || len(row) > 2 {
+	if len(row) > 2 {
 		return {reason = .Foreign_Cell, cells = .Foreign}
 	}
 
@@ -217,12 +217,12 @@ cells_read :: proc(client: ^google.Client, scope: Scope, run_id: string, now: i6
 		return {ok = true, cells = .Empty}
 	}
 
-	first, first_ok := row[0].(json.String)
+	first, first_ok := row[0].(string)
 	second: string
 	second_ok: bool
 
 	if len(row) == 2 {
-		second, second_ok = row[1].(json.String)
+		second, second_ok = row[1].(string)
 	}
 
 	if first_ok && first == "" && (len(row) == 1 || second_ok && second == "") {

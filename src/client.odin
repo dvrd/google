@@ -34,6 +34,7 @@ Error_Kind :: enum {
 	Forbidden,
 	Rate_Limited,
 	API_Failed,
+	Limit_Exceeded,
 }
 
 Error :: struct {

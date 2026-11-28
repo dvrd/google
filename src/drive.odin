@@ -45,10 +45,28 @@ drive_files_list :: proc(client: ^Client, query: string, now: i64, page_token :=
 	}
 
 	defer delete(url)
-	document, error := google_request(client, {method = .GET, url = string(url)}, now)
+
+	return drive_files_fetch(client, string(url), now, page_token)
+}
+
+// The file-count limit is applied to the raw body before a page is parsed.
+drive_files_fetch :: proc(client: ^Client, url: string, now: i64, page_token: string) -> (Document, Error) {
+	response, error := authenticated_request(client, {method = .GET, url = url}, now)
 
 	if error.kind != .None {
-		return document, error
+		return {}, error
+	}
+
+	defer network_client.response_destroy(&response)
+
+	if admitted := drive_files_admit(response.body); admitted.kind != .None {
+		return {}, admitted
+	}
+
+	document, doc_error := response_document(response)
+
+	if doc_error.kind != .None {
+		return {}, doc_error
 	}
 
 	if page_error := drive_files_page_validate(&document, page_token); page_error.kind != .None {
@@ -93,18 +111,8 @@ drive_files_list_fields :: proc(
 	}
 
 	defer delete(url)
-	document, error := google_request(client, {method = .GET, url = string(url)}, now)
 
-	if error.kind != .None {
-		return document, error
-	}
-
-	if page_error := drive_files_page_validate(&document, page_token); page_error.kind != .None {
-		document_destroy(&document)
-		return {}, page_error
-	}
-
-	return document, {}
+	return drive_files_fetch(client, string(url), now, page_token)
 }
 
 drive_file_fields_valid :: proc(file_fields: string) -> bool {
@@ -359,8 +367,10 @@ drive_file_copy :: proc(client: ^Client, file_id: string, metadata: Drive_Metada
 	return google_request(client, {method = .POST, url = url, headers = JSON_HEADERS, body = body}, now)
 }
 
-// Reconcile a potentially successful POST across every result page. Duplicate
-// markers fail closed; selecting an arbitrary duplicate hides inventory loss.
+// Reconcile a potentially successful POST across result pages. Duplicate
+// markers fail closed. Each page is read and discarded before the next
+// request; only one matching id is retained. A longer page chain is
+// Limit_Exceeded.
 drive_operation_lookup :: proc(client: ^Client, operation_key: string, now: i64) -> (Document, bool, Error) {
 	if operation_key == "" {
 		return {}, false, {kind = .Invalid_Request}
@@ -374,64 +384,322 @@ drive_operation_lookup :: proc(client: ^Client, operation_key: string, now: i64)
 		delete(found_id)
 	}
 
-	for _ in 0 ..< 1000 {
-		document, err := drive_files_list(client, query, now, page)
+	for _ in 0 ..< DRIVE_LOOKUP_PAGES_MAX {
+		done, result, found, step_error := drive_lookup_step(client, query, &page, &found_id, now)
 
-		if err.kind != .None {
-			return {}, false, err
+		if done {
+			return result, found, step_error
 		}
-
-		object := document.value.(json.Object)
-		files, valid := object["files"].(json.Array)
-
-		if !valid {
-			document_destroy(&document)
-			return {}, false, {kind = .Invalid_Response}
-		}
-
-		for file in files {
-			entry, is_object := file.(json.Object)
-			id, is_id := entry["id"].(string)
-
-			if !is_object || !is_id || !spreadsheet_id_valid(id) || found_id != "" {
-				document_destroy(&document)
-				return {}, false, {kind = .Invalid_Response}
-			}
-
-			owned, allocation_error := strings.clone(id)
-
-			if allocation_error != nil {
-				document_destroy(&document)
-				return {}, false, {kind = .Allocation_Failed}
-			}
-
-			found_id = owned
-		}
-
-		next, _ := object["nextPageToken"].(string)
-
-		if next == "" {
-			document_destroy(&document)
-
-			if found_id == "" {
-				return {}, false, {}
-			}
-
-			result, get_error := drive_file_get(client, found_id, now)
-			return result, get_error.kind == .None, get_error
-		}
-
-		if next == page {
-			document_destroy(&document)
-			return {}, false, {kind = .Invalid_Response}
-		}
-
-		delete(page)
-		page = strings.clone(next)
-		document_destroy(&document)
 	}
 
-	return {}, false, {kind = .Invalid_Response}
+	return {}, false, {kind = .Limit_Exceeded}
+}
+
+// One page lives only inside this call. page and found_id outlive it.
+drive_lookup_step :: proc(
+	client: ^Client,
+	query: string,
+	page, found_id: ^string,
+	now: i64,
+) -> (
+	done: bool,
+	result: Document,
+	found: bool,
+	error: Error,
+) {
+	url, url_error := drive_list_url(query, page^)
+
+	if url_error.kind != .None {
+		return true, {}, false, url_error
+	}
+
+	defer delete(url)
+	response, err := authenticated_request(client, {method = .GET, url = string(url)}, now)
+
+	if err.kind != .None {
+		return true, {}, false, err
+	}
+
+	defer network_client.response_destroy(&response)
+
+	if admitted := drive_files_admit(response.body); admitted.kind != .None {
+		return true, {}, false, admitted
+	}
+
+	collected, collect_error := drive_lookup_collect(response.body)
+
+	if collect_error.kind == .Allocation_Failed {
+		drive_lookup_clear(&collected)
+		return true, {}, false, google_allocation_error(.Response_Received, response.status)
+	}
+
+	if collect_error.kind != .None {
+		drive_lookup_clear(&collected)
+		return true, {}, false, collect_error
+	}
+
+	defer drive_lookup_clear(&collected)
+
+	if collected.duplicate || (collected.id != "" && found_id^ != "") {
+		return true, {}, false, {kind = .Invalid_Response}
+	}
+
+	if collected.id != "" {
+		delete(found_id^)
+		found_id^ = collected.id
+		collected.id = ""
+	}
+
+	next := collected.next
+	collected.next = ""
+
+	if next == "" {
+		if found_id^ == "" {
+			return true, {}, false, {}
+		}
+
+		got, get_error := drive_file_get(client, found_id^, now)
+		return true, got, get_error.kind == .None, get_error
+	}
+
+	if next == page^ {
+		delete(next)
+		return true, {}, false, {kind = .Invalid_Response}
+	}
+
+	delete(page^)
+	page^ = next
+
+	return false, {}, false, {}
+}
+
+Drive_Lookup_Page :: struct {
+	id, next:  string,
+	duplicate: bool,
+}
+
+drive_lookup_clear :: proc(page: ^Drive_Lookup_Page) {
+	if page == nil {
+		return
+	}
+
+	delete(page.id)
+	delete(page.next)
+	page^ = {}
+}
+
+Drive_Files_Scan :: struct {
+	files:      int,
+	seen_files: bool,
+	page:       Drive_Lookup_Page,
+	capture:    bool,
+}
+
+// Counts files and checks page fields. More than DRIVE_PAGE_FILES_MAX files is
+// Limit_Exceeded before the extra element or a value tree is built.
+drive_files_admit :: proc(body: []u8) -> Error {
+	_, error := drive_files_scan(body, false)
+	return error
+}
+
+drive_lookup_collect :: proc(body: []u8) -> (Drive_Lookup_Page, Error) {
+	scan, error := drive_files_scan(body, true)
+
+	if error.kind != .None {
+		drive_lookup_clear(&scan.page)
+		return {}, error
+	}
+
+	return scan.page, {}
+}
+
+drive_files_scan :: proc(body: []u8, capture: bool) -> (Drive_Files_Scan, Error) {
+	walk, error := json_walk_open(body)
+
+	if error.kind != .None {
+		return {}, error
+	}
+
+	scan := Drive_Files_Scan {
+		capture = capture,
+	}
+	error = json_walk_object(&walk, drive_files_on_key, &scan)
+
+	if error.kind != .None {
+		drive_lookup_clear(&scan.page)
+		return {}, error
+	}
+
+	if json_walk_end(&walk).kind != .None || !scan.seen_files {
+		drive_lookup_clear(&scan.page)
+		return {}, {kind = .Invalid_Response}
+	}
+
+	return scan, {}
+}
+
+drive_files_on_key :: proc(walk: ^Json_Walk, key: string, user: rawptr) -> (consumed: bool, error: Error) {
+	scan := cast(^Drive_Files_Scan)user
+
+	switch key {
+	case "files":
+		scan.seen_files = true
+		return true, drive_files_elements(walk, scan)
+	case "nextPageToken":
+		return true, drive_files_token(walk, scan)
+	case "incompleteSearch":
+		return true, drive_files_incomplete(walk)
+	}
+
+	return false, {}
+}
+
+drive_files_elements :: proc(walk: ^Json_Walk, scan: ^Drive_Files_Scan) -> Error {
+	if walk.token.kind != .Open_Bracket || walk.depth >= JSON_WALK_DEPTH_MAX {
+		return {kind = .Invalid_Response}
+	}
+
+	walk.depth += 1
+	defer walk.depth -= 1
+
+	if error := json_walk_pull(walk); error.kind != .None {
+		return error
+	}
+
+	if walk.token.kind == .Close_Bracket {
+		return json_walk_pull(walk)
+	}
+
+	for {
+		scan.files += 1
+
+		if scan.files > DRIVE_PAGE_FILES_MAX {
+			return {kind = .Limit_Exceeded}
+		}
+
+		if scan.capture {
+			if scan.files > 1 {
+				scan.page.duplicate = true
+				return {kind = .Invalid_Response}
+			}
+
+			if error := drive_files_one(walk, scan); error.kind != .None {
+				return error
+			}
+		} else if error := json_walk_skip(walk); error.kind != .None {
+			return error
+		}
+
+		if walk.token.kind == .Close_Bracket {
+			return json_walk_pull(walk)
+		}
+
+		if walk.token.kind != .Comma || json_walk_pull(walk).kind != .None || walk.token.kind == .Close_Bracket {
+			return {kind = .Invalid_Response}
+		}
+	}
+}
+
+drive_files_one :: proc(walk: ^Json_Walk, scan: ^Drive_Files_Scan) -> Error {
+	if walk.token.kind != .Open_Brace {
+		return {kind = .Invalid_Response}
+	}
+
+	file := Drive_File_Id {
+		scan = scan,
+	}
+	error := json_walk_object(walk, drive_file_on_key, &file)
+
+	if error.kind != .None {
+		return error
+	}
+
+	if !file.seen_id {
+		return {kind = .Invalid_Response}
+	}
+
+	return {}
+}
+
+Drive_File_Id :: struct {
+	scan:    ^Drive_Files_Scan,
+	seen_id: bool,
+}
+
+drive_file_on_key :: proc(walk: ^Json_Walk, key: string, user: rawptr) -> (consumed: bool, error: Error) {
+	file := cast(^Drive_File_Id)user
+
+	if key != "id" {
+		return false, {}
+	}
+
+	buf: [256]u8
+	n, ok := json_string_decode(walk.token.text, nil)
+
+	if walk.token.kind != .String || !ok || n == 0 || n > len(buf) {
+		return true, {kind = .Invalid_Response}
+	}
+
+	if _, copied := json_string_decode(walk.token.text, buf[:]); !copied {
+		return true, {kind = .Invalid_Response}
+	}
+
+	id := string(buf[:n])
+
+	if !spreadsheet_id_valid(id) {
+		return true, {kind = .Invalid_Response}
+	}
+
+	owned, alloc_error := strings.clone(id)
+
+	if alloc_error != nil {
+		return true, {kind = .Allocation_Failed}
+	}
+
+	delete(file.scan.page.id)
+	file.scan.page.id = owned
+	file.seen_id = true
+
+	if error := json_walk_pull(walk); error.kind != .None {
+		return true, error
+	}
+
+	return true, {}
+}
+
+drive_files_token :: proc(walk: ^Json_Walk, scan: ^Drive_Files_Scan) -> Error {
+	n, ok := json_string_decode(walk.token.text, nil)
+
+	if walk.token.kind != .String || !ok || n > DRIVE_PAGE_TOKEN_BYTES_MAX {
+		return {kind = .Invalid_Response}
+	}
+
+	if scan.capture && n > 0 {
+		buf: [DRIVE_PAGE_TOKEN_BYTES_MAX]u8
+
+		if _, copied := json_string_decode(walk.token.text, buf[:]); !copied {
+			return {kind = .Invalid_Response}
+		}
+
+		owned, alloc_error := strings.clone(string(buf[:n]))
+
+		if alloc_error != nil {
+			return {kind = .Allocation_Failed}
+		}
+
+		delete(scan.page.next)
+		scan.page.next = owned
+	}
+
+	return json_walk_pull(walk)
+}
+
+drive_files_incomplete :: proc(walk: ^Json_Walk) -> Error {
+	if walk.token.kind != .False {
+		return {kind = .Invalid_Response}
+	}
+
+	return json_walk_pull(walk)
 }
 // Google document conversion/OCR is asynchronous; an empty export is retried
 // by the durable auxiliary worker rather than uploading the image again.
@@ -447,6 +715,7 @@ drive_document_export_text :: proc(client: ^Client, file_id: string, now: i64) -
 }
 
 DRIVE_PAGE_FILES_MAX :: 1000
+DRIVE_LOOKUP_PAGES_MAX :: 16
 DRIVE_QUERY_BYTES_MAX :: 65536
 DRIVE_PAGE_TOKEN_BYTES_MAX :: 4096
 DRIVE_PERMISSION_PAGE_SIZE :: 100
@@ -482,8 +751,12 @@ drive_files_page_validate :: proc(document: ^Document, current_token: string) ->
 
 	files, files_valid := object["files"].(json.Array)
 
-	if !files_valid || len(files) > DRIVE_PAGE_FILES_MAX {
+	if !files_valid {
 		return {kind = .Invalid_Response}
+	}
+
+	if len(files) > DRIVE_PAGE_FILES_MAX {
+		return {kind = .Limit_Exceeded}
 	}
 
 	if value, present := object["incompleteSearch"]; present {

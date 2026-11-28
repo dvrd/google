@@ -4,7 +4,9 @@ import http "shared:http"
 import network_client "shared:surf"
 import "core:encoding/json"
 import "core:fmt"
+import "core:math"
 import "core:mem"
+import "core:strconv"
 import "core:strings"
 import "core:unicode/utf8"
 
@@ -16,10 +18,25 @@ SHEETS_METADATA_FIELDS :: "spreadsheetId%2Csheets%28properties%28sheetId%2Ctitle
 @(rodata)
 JSON_HEADERS := []http.Header{{"Content-Type", "application/json"}}
 
-// A Document owns its JSON tree; rows/range/cells borrow it until destroy.
+// A Document owns its JSON tree until destroy.
 Document :: struct {
 	value:     json.Value,
 	allocator: mem.Allocator,
+}
+
+// One values.get grid. text owns every string byte; rows borrow cell_storage
+// and string cells borrow text. There is no JSON value tree.
+SHEETS_VALUES_ROWS_MAX :: 8192
+SHEETS_VALUES_CELLS_MAX :: 65536
+
+Sheet_Null :: struct {}
+
+Sheet_Cell :: union #no_nil {
+	Sheet_Null,
+	string,
+	i64,
+	f64,
+	bool,
 }
 
 document_destroy :: proc(document: ^Document) {
@@ -35,9 +52,11 @@ document_destroy :: proc(document: ^Document) {
 }
 
 Values :: struct {
-	document: Document,
-	range:    string,
-	rows:     json.Array,
+	range:         string,
+	rows:          [][]Sheet_Cell,
+	text:          []u8,
+	cell_storage:  []Sheet_Cell,
+	allocator:     mem.Allocator,
 }
 
 values_destroy :: proc(values: ^Values) {
@@ -45,7 +64,12 @@ values_destroy :: proc(values: ^Values) {
 		return
 	}
 
-	document_destroy(&values.document)
+	if values.allocator.procedure != nil {
+		delete(values.text, values.allocator)
+		delete(values.cell_storage, values.allocator)
+		delete(values.rows, values.allocator)
+	}
+
 	values^ = {}
 }
 
@@ -112,81 +136,350 @@ sheets_values_get :: proc(
 		render_name,
 	)
 	defer delete(url)
-	document, err := google_request(client, {method = .GET, url = url}, now)
+	response, err := authenticated_request(client, {method = .GET, url = url}, now)
+
 	if err.kind != .None {
 		return {}, err
 	}
 
-	values, decode_error := sheets_values_decode(document)
-	if decode_error.kind != .None {
-		document_destroy(&document)
+	defer network_client.response_destroy(&response)
+	values, decode_error := sheets_values_decode(response.body)
+
+	if decode_error.kind == .Allocation_Failed {
+		return {}, google_allocation_error(.Response_Received, response.status)
 	}
+
 	return values, decode_error
 }
 
-// The returned rows borrow document; the caller transfers or destroys its ownership.
-sheets_values_decode :: proc(document: Document) -> (Values, Error) {
-	object, _ := document.value.(json.Object)
+// Copies the grid out of one values.get body. Row and cell caps fail before
+// the grid is stored. The body is not parsed into a JSON tree.
+sheets_values_decode :: proc(body: []u8) -> (Values, Error) {
+	size, error := sheets_values_walk(body, nil, 0)
 
-	returned_range, range_ok := object["range"].(json.String)
+	if error.kind != .None {
+		return {}, error
+	}
 
-	if !range_ok {
+	values := Values {
+		allocator = context.allocator,
+	}
+
+	if size.text_len > 0 {
+		text, alloc_error := make([]u8, size.text_len)
+
+		if alloc_error != nil {
+			return {}, {kind = .Allocation_Failed}
+		}
+
+		values.text = text
+	}
+
+	if size.cells > 0 {
+		storage, alloc_error := make([]Sheet_Cell, size.cells)
+
+		if alloc_error != nil {
+			values_destroy(&values)
+			return {}, {kind = .Allocation_Failed}
+		}
+
+		values.cell_storage = storage
+	}
+
+	if size.rows > 0 {
+		rows, alloc_error := make([][]Sheet_Cell, size.rows)
+
+		if alloc_error != nil {
+			values_destroy(&values)
+			return {}, {kind = .Allocation_Failed}
+		}
+
+		values.rows = rows
+	}
+
+	_, error = sheets_values_walk(body, &values, size.range_len)
+
+	if error.kind != .None {
+		values_destroy(&values)
+		return {}, error
+	}
+
+	return values, {}
+}
+
+Sheet_Grid_Size :: struct {
+	rows, cells, text_len, range_len: int,
+}
+
+Sheet_Parse :: struct {
+	values:     ^Values,
+	size:       Sheet_Grid_Size,
+	range_at:   int,
+	cursor:     int,
+	seen_range: bool,
+}
+
+sheets_values_walk :: proc(body: []u8, values: ^Values, range_at: int) -> (Sheet_Grid_Size, Error) {
+	walk, error := json_walk_open(body)
+
+	if error.kind != .None {
+		return {}, error
+	}
+
+	parse := Sheet_Parse {
+		values   = values,
+		range_at = range_at,
+		cursor   = range_at,
+	}
+	error = json_walk_object(&walk, sheets_values_on_key, &parse)
+
+	if error.kind != .None {
+		return {}, error
+	}
+
+	if error = json_walk_end(&walk); error.kind != .None {
+		return {}, error
+	}
+
+	if !parse.seen_range {
 		return {}, {kind = .Invalid_Response}
 	}
 
-	dimension, has_dimension := object["majorDimension"]
-
-	if has_dimension {
-		name, name_ok := dimension.(json.String)
-
-		if !name_ok || name != "ROWS" {
-			return {}, {kind = .Invalid_Response}
-		}
-	}
-
-	rows: json.Array
-
-	if value, found := object["values"]; found {
-		array, array_ok := value.(json.Array)
-
-		if !array_ok {
+	if values != nil {
+		if parse.size.text_len != len(values.text) ||
+		   parse.size.cells != len(values.cell_storage) ||
+		   parse.size.rows != len(values.rows) ||
+		   parse.cursor != len(values.text) {
 			return {}, {kind = .Invalid_Response}
 		}
 
-		rows = array
-	}
-
-	for row in rows {
-		cells, row_ok := row.(json.Array)
-
-		if !row_ok {
-			return {}, {kind = .Invalid_Response}
-		}
-
-		for cell in cells {
-			if _, is_array := cell.(json.Array); is_array {
-				return {}, {kind = .Invalid_Response}
-			}
-
-			if _, is_object := cell.(json.Object); is_object {
-				return {}, {kind = .Invalid_Response}
-			}
+		if range_at == 0 {
+			values.range = ""
+		} else {
+			values.range = string(values.text[:range_at])
 		}
 	}
 
-	return {document = document, range = returned_range, rows = rows}, {}
+	return parse.size, {}
 }
 
-// Missing trailing rows/cells are normal in Sheets values responses.
-sheets_cell :: proc(values: ^Values, row, column: int) -> json.Value {
-	if values == nil || row < 0 || column < 0 || row >= len(values.rows) {
-		return json.Null(nil)
+sheets_values_on_key :: proc(walk: ^Json_Walk, key: string, user: rawptr) -> (consumed: bool, error: Error) {
+	parse := cast(^Sheet_Parse)user
+
+	switch key {
+	case "range":
+		return true, sheets_take_range(walk, parse)
+	case "majorDimension":
+		return true, sheets_take_dimension(walk)
+	case "values":
+		return true, sheets_take_rows(walk, parse)
 	}
 
-	cells, ok := values.rows[row].(json.Array)
+	return false, {}
+}
 
-	if !ok || column >= len(cells) {
-		return json.Null(nil)
+sheets_take_range :: proc(walk: ^Json_Walk, parse: ^Sheet_Parse) -> Error {
+	if parse.seen_range || walk.token.kind != .String {
+		return {kind = .Invalid_Response}
+	}
+
+	n, ok := json_string_decode(walk.token.text, nil)
+
+	if !ok {
+		return {kind = .Invalid_Response}
+	}
+
+	if parse.values != nil {
+		if n != parse.range_at || n > len(parse.values.text) {
+			return {kind = .Invalid_Response}
+		}
+
+		if _, copied := json_string_decode(walk.token.text, parse.values.text[:n]); !copied {
+			return {kind = .Invalid_Response}
+		}
+	}
+
+	parse.seen_range = true
+	parse.size.range_len = n
+	parse.size.text_len += n
+
+	return json_walk_pull(walk)
+}
+
+sheets_take_dimension :: proc(walk: ^Json_Walk) -> Error {
+	buf: [16]u8
+	value, error := json_walk_string(walk, buf[:])
+
+	if error.kind != .None || value != "ROWS" {
+		return {kind = .Invalid_Response}
+	}
+
+	return {}
+}
+
+sheets_take_rows :: proc(walk: ^Json_Walk, parse: ^Sheet_Parse) -> Error {
+	if walk.token.kind != .Open_Bracket || walk.depth >= JSON_WALK_DEPTH_MAX {
+		return {kind = .Invalid_Response}
+	}
+
+	walk.depth += 1
+	defer walk.depth -= 1
+
+	if error := json_walk_pull(walk); error.kind != .None {
+		return error
+	}
+
+	if walk.token.kind == .Close_Bracket {
+		return json_walk_pull(walk)
+	}
+
+	for {
+		if error := sheets_take_row(walk, parse); error.kind != .None {
+			return error
+		}
+
+		if walk.token.kind == .Close_Bracket {
+			return json_walk_pull(walk)
+		}
+
+		if walk.token.kind != .Comma || json_walk_pull(walk).kind != .None || walk.token.kind == .Close_Bracket {
+			return {kind = .Invalid_Response}
+		}
+	}
+}
+
+sheets_take_row :: proc(walk: ^Json_Walk, parse: ^Sheet_Parse) -> Error {
+	if walk.token.kind != .Open_Bracket || walk.depth >= JSON_WALK_DEPTH_MAX {
+		return {kind = .Invalid_Response}
+	}
+
+	if parse.size.rows >= SHEETS_VALUES_ROWS_MAX {
+		return {kind = .Limit_Exceeded}
+	}
+
+	walk.depth += 1
+	defer walk.depth -= 1
+	row_start := parse.size.cells
+
+	if error := json_walk_pull(walk); error.kind != .None {
+		return error
+	}
+
+	if walk.token.kind != .Close_Bracket {
+		for {
+			if error := sheets_take_cell(walk, parse); error.kind != .None {
+				return error
+			}
+
+			if walk.token.kind == .Close_Bracket {
+				break
+			}
+
+			if walk.token.kind != .Comma || json_walk_pull(walk).kind != .None || walk.token.kind == .Close_Bracket {
+				return {kind = .Invalid_Response}
+			}
+		}
+	}
+
+	if error := json_walk_pull(walk); error.kind != .None {
+		return error
+	}
+
+	if parse.values != nil {
+		if parse.size.rows >= len(parse.values.rows) {
+			return {kind = .Invalid_Response}
+		}
+
+		parse.values.rows[parse.size.rows] = parse.values.cell_storage[row_start:parse.size.cells]
+	}
+
+	parse.size.rows += 1
+
+	return {}
+}
+
+sheets_take_cell :: proc(walk: ^Json_Walk, parse: ^Sheet_Parse) -> Error {
+	if parse.size.cells >= SHEETS_VALUES_CELLS_MAX {
+		return {kind = .Limit_Exceeded}
+	}
+
+	cell: Sheet_Cell
+
+	#partial switch walk.token.kind {
+	case .Null:
+		cell = Sheet_Null{}
+	case .True:
+		cell = true
+	case .False:
+		cell = false
+	case .Integer:
+		integer, valid := strconv.parse_i64(walk.token.text)
+
+		if !valid {
+			return {kind = .Invalid_Response}
+		}
+
+		cell = integer
+	case .Float:
+		number, valid := strconv.parse_f64(walk.token.text)
+
+		if !valid || math.is_inf(number) || math.is_nan(number) {
+			return {kind = .Invalid_Response}
+		}
+
+		cell = number
+	case .String:
+		n, ok := json_string_decode(walk.token.text, nil)
+
+		if !ok {
+			return {kind = .Invalid_Response}
+		}
+
+		if parse.values != nil {
+			if parse.cursor + n > len(parse.values.text) {
+				return {kind = .Invalid_Response}
+			}
+
+			if _, copied := json_string_decode(walk.token.text, parse.values.text[parse.cursor:]); !copied {
+				return {kind = .Invalid_Response}
+			}
+
+			cell = string(parse.values.text[parse.cursor:parse.cursor + n])
+		}
+
+		parse.cursor += n
+		parse.size.text_len += n
+	case:
+		return {kind = .Invalid_Response}
+	}
+
+	if error := json_walk_pull(walk); error.kind != .None {
+		return error
+	}
+
+	if parse.values != nil {
+		if parse.size.cells >= len(parse.values.cell_storage) {
+			return {kind = .Invalid_Response}
+		}
+
+		parse.values.cell_storage[parse.size.cells] = cell
+	}
+
+	parse.size.cells += 1
+
+	return {}
+}
+
+// Missing trailing rows and cells are empty. A stored null is Sheet_Null.
+sheets_cell :: proc(values: ^Values, row, column: int) -> Sheet_Cell {
+	if values == nil || row < 0 || column < 0 || row >= len(values.rows) {
+		return Sheet_Null{}
+	}
+
+	cells := values.rows[row]
+
+	if column >= len(cells) {
+		return Sheet_Null{}
 	}
 
 	return cells[column]
