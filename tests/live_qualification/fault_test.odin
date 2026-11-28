@@ -1,7 +1,6 @@
 package main
 
 import google "shared:google"
-import http "shared:http"
 import surf "shared:surf"
 import "core:encoding/json"
 import "core:mem"
@@ -15,7 +14,7 @@ Google_Fault :: struct {
 	status, tokens, reads, writes: int,
 }
 google_fault_execute :: proc(
-	request: http.Request,
+	request: surf.Request,
 	_: surf.Config,
 	allocator: mem.Allocator,
 ) -> (

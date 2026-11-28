@@ -1,6 +1,6 @@
 package google
 
-import http "shared:http"
+import async "shared:async"
 import network_client "shared:surf"
 import "core:encoding/json"
 import "core:fmt"
@@ -16,7 +16,7 @@ SHEETS_URL :: "https://sheets.googleapis.com/v4/spreadsheets/"
 SHEETS_METADATA_FIELDS :: "spreadsheetId%2Csheets%28properties%28sheetId%2Ctitle%2CgridProperties%29%29"
 
 @(rodata)
-JSON_HEADERS := []http.Header{{"Content-Type", "application/json"}}
+JSON_HEADERS := []network_client.Header{{"Content-Type", "application/json"}}
 
 // A Document owns its JSON tree until destroy.
 Document :: struct {
@@ -591,7 +591,7 @@ sheets_metadata :: proc(client: ^Client, spreadsheet_id: string, now: i64) -> (D
 // Typed business operations can compose Google's batchUpdate requests for
 // formatting, data validation, tabs and grid growth without another HTTP layer.
 sheets_batch_update :: proc(client: ^Client, spreadsheet_id: string, body: []u8, now: i64) -> (Document, Error) {
-	if !spreadsheet_id_valid(spreadsheet_id) || len(body) == 0 || len(body) > http.DEFAULT_MAX_BODY_SIZE {
+	if !spreadsheet_id_valid(spreadsheet_id) || len(body) == 0 || len(body) > async.HTTP_DEFAULT_MAX_BODY_SIZE {
 		return {}, {kind = .Invalid_Request}
 	}
 
@@ -643,7 +643,7 @@ sheets_developer_metadata_get :: proc(
 	return google_request(client, {method = .GET, url = url}, now)
 }
 
-google_request :: proc(client: ^Client, request: http.Request, now: i64) -> (Document, Error) {
+google_request :: proc(client: ^Client, request: network_client.Request, now: i64) -> (Document, Error) {
 	response, err := authenticated_request(client, request, now)
 
 	if err.kind != .None {

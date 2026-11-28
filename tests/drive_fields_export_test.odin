@@ -1,7 +1,6 @@
 package tests
 
 import google "shared:google"
-import http "shared:http"
 import surf "shared:surf"
 import "core:mem"
 import "core:strings"
@@ -19,7 +18,7 @@ Drive_Fields_Peer :: struct {
 }
 
 drive_fields_http :: proc(
-	request: http.Request,
+	request: surf.Request,
 	config: surf.Config,
 	allocator: mem.Allocator,
 ) -> (

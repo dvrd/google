@@ -1,9 +1,7 @@
 package main
 
 import google "shared:google"
-import http "shared:http"
 import surf "shared:surf"
-import tls "core:crypto/tls"
 import "core:encoding/json"
 import "core:mem"
 import "core:strings"
@@ -43,7 +41,7 @@ fixture_response :: proc(body: string, allocator: mem.Allocator) -> (surf.Respon
 }
 
 fixture_execute :: proc(
-	request: http.Request,
+	request: surf.Request,
 	config: surf.Config,
 	allocator: mem.Allocator,
 ) -> (
@@ -311,7 +309,7 @@ native_guard_rejects_wrong_hosts_resources_methods_and_exhausted_budget :: proc(
 		deadline = time.tick_add(time.tick_now(), time.Second),
 	}
 
-	for request in ([]http.Request {
+	for request in ([]surf.Request {
 			{method = .GET, url = "http://sheets.googleapis.com"},
 			{method = .GET, url = "https://evil.invalid/"},
 			{method = .GET, url = google.SHEETS_URL + "foreign_sheet/values/A1"},
@@ -368,41 +366,32 @@ successful_mutation_evidence_survives_range_content_and_cleanup_mismatch :: proc
 
 @(test)
 native_http_configuration_keeps_explicit_system_roots_until_client_cleanup :: proc(t: ^testing.T) {
-	roots: tls.Root_Pool
-	defer tls.root_pool_destroy(&roots)
-	loaded := tls.root_pool_load_system(&roots)
+	roots: surf.Trust_Roots
+	defer surf.trust_roots_destroy(&roots)
+	loaded := surf.trust_roots_load_system(&roots)
 
-	if !testing.expect(t, loaded.kind == .None && roots.count > 0) {
+	if !testing.expect(t, loaded == .None && surf.trust_roots_count(&roots) > 0) {
 		return
 	}
 
+	count := surf.trust_roots_count(&roots)
 	config := probe_http_config(&roots)
-	settings := config.tls
-	settings.server_name = "oauth2.googleapis.com"
-	testing.expect_value(t, tls.config_validate(settings), .None)
-	testing.expect(t, len(config.tls.root_cas) == roots.count)
-	testing.expect(t, raw_data(config.tls.root_cas) == raw_data(roots.roots[:roots.count]))
+	testing.expect(t, config.tls.roots == &roots)
 	client := google.Client {
 		http_config = config,
 	}
 
 	google.client_clear(&client)
-	testing.expect(t, roots.count > 0 && roots.roots[0] != nil)
+	testing.expect_value(t, surf.trust_roots_count(&roots), count)
 }
 
 @(test)
-missing_roots_remain_invalid_and_trust_load_failure_is_typed_unsent :: proc(t: ^testing.T) {
-	empty: tls.Root_Pool
+unloaded_roots_select_the_platform_and_trust_load_failure_is_typed_unsent :: proc(t: ^testing.T) {
+	testing.expect(t, probe_http_config(nil).tls.roots == nil)
 
-	for config in ([]surf.Config{probe_http_config(nil), probe_http_config(&empty)}) {
-		settings := config.tls
-		settings.server_name = "oauth2.googleapis.com"
-		testing.expect_value(t, tls.config_validate(settings), .Missing_Trust_Roots)
-	}
-
-	result := probe_trust_error(.Read_Failed)
+	result := probe_trust_error(.Invalid_Roots)
 	testing.expect(t, !result.ok && result.reason == .Trust_Root_Error)
-	testing.expect_value(t, result.trust_kind, .Read_Failed)
+	testing.expect_value(t, result.trust_kind, .Invalid_Roots)
 	testing.expect_value(t, result.write_effect, .Not_Sent)
 	testing.expect_value(t, result.cells, .Unverified)
 	testing.expect_value(t, result.requests, 0)

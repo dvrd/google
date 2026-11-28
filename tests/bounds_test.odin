@@ -1,7 +1,6 @@
 package tests
 
 import google "shared:google"
-import http "shared:http"
 import surf "shared:surf"
 import "base:runtime"
 import "core:fmt"
@@ -197,7 +196,7 @@ Lookup_Peer :: struct {
 }
 
 lookup_http :: proc(
-	request: http.Request,
+	request: surf.Request,
 	config: surf.Config,
 	allocator: mem.Allocator,
 ) -> (

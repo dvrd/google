@@ -1,7 +1,6 @@
 package tests
 
 import google "shared:google"
-import http "shared:http"
 import surf "shared:surf"
 import "base:runtime"
 import "core:encoding/json"
@@ -19,7 +18,7 @@ Permission_Peer :: struct {
 	valid:  bool,
 }
 permission_http :: proc(
-	request: http.Request,
+	request: surf.Request,
 	config: surf.Config,
 	allocator: mem.Allocator,
 ) -> (

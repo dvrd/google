@@ -1,7 +1,6 @@
 package tests
 
 import google "shared:google"
-import http "shared:http"
 import surf "shared:surf"
 import "core:encoding/json"
 import "core:mem"
@@ -68,7 +67,7 @@ Fixture :: struct {
 }
 
 fake_http :: proc(
-	request: http.Request,
+	request: surf.Request,
 	config: surf.Config,
 	allocator: mem.Allocator,
 ) -> (

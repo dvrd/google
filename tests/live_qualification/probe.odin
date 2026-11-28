@@ -1,7 +1,6 @@
 package main
 
 import google "shared:google"
-import http "shared:http"
 import surf "shared:surf"
 import "core:encoding/json"
 import "core:fmt"
@@ -21,7 +20,7 @@ Probe_Context :: struct {
 	data:                      rawptr,
 }
 
-request_allowed :: proc(peer: ^Probe_Context, request: http.Request) -> bool {
+request_allowed :: proc(peer: ^Probe_Context, request: surf.Request) -> bool {
 	if len(request.url) > 16384 {
 		return false
 	}
@@ -63,7 +62,7 @@ request_allowed :: proc(peer: ^Probe_Context, request: http.Request) -> bool {
 }
 
 guarded_execute :: proc(
-	request: http.Request,
+	request: surf.Request,
 	config: surf.Config,
 	allocator: mem.Allocator,
 ) -> (
@@ -76,7 +75,7 @@ guarded_execute :: proc(
 	}
 	remaining := time.tick_diff(time.tick_now(), peer.deadline)
 	if remaining <= 0 {
-		return {}, {kind = .IO_Failed, transport = {kind = .Timeout}, write_effect = .Not_Sent}
+		return {}, {kind = .Deadline_Failed, phase = .Deadline, write_effect = .Not_Sent}
 	}
 	bounded := config
 	bounded.timeout = min(10 * time.Second, remaining)

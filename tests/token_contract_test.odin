@@ -1,9 +1,9 @@
 package tests
 
 import google "shared:google"
-import http "shared:http"
 import surf "shared:surf"
 import "core:mem"
+import "core:net"
 import "core:strings"
 import "core:testing"
 
@@ -47,7 +47,7 @@ Token_Provider :: struct {
 }
 
 token_provider :: proc(
-	request: http.Request,
+	request: surf.Request,
 	config: surf.Config,
 	allocator: mem.Allocator,
 ) -> (
@@ -76,7 +76,7 @@ token_provider :: proc(
 		case .Cancel:
 			return {}, {
 				kind = .IO_Failed,
-				transport = {kind = .Cancelled},
+				transport = net.Connection_Error.Cancelled,
 				phase = .Cancellation,
 				write_effect = .Not_Sent,
 			}
@@ -315,7 +315,7 @@ google_cancelled_refresh_returns_no_borrow_and_parks_no_waiter :: proc(t: ^testi
 		)
 		testing.expect_value(t, cancel_error.kind, .HTTP_Failed)
 		testing.expect_value(t, cancel_error.http.phase, .Cancellation)
-		testing.expect_value(t, cancel_error.http.transport.kind, .Cancelled)
+		testing.expect_value(t, cancel_error.http.transport, net.Network_Error(net.Connection_Error.Cancelled))
 		testing.expect_value(t, cancel_error.http.write_effect, .Not_Sent)
 		testing.expect_value(t, cancel_error.retry_hint, .None)
 		testing.expect_value(t, client.expires_at, kept)
@@ -511,7 +511,7 @@ google_ambiguous_writes_stay_single_attempts_across_refresh :: proc(t: ^testing.
 		api_body = `{}`,
 		api_transport = {
 			kind = .IO_Failed,
-			transport = {kind = .Cancelled},
+			transport = net.Connection_Error.Cancelled,
 			phase = .Cancellation,
 			write_effect = .Not_Sent,
 		},
@@ -533,7 +533,7 @@ google_ambiguous_writes_stay_single_attempts_across_refresh :: proc(t: ^testing.
 		return
 	}
 
-	request := http.Request {
+	request := surf.Request {
 		method = .POST,
 		url    = google.DRIVE_FILES_URL,
 	}

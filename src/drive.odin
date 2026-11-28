@@ -1,6 +1,5 @@
 package google
 
-import http "shared:http"
 import network_client "shared:surf"
 import "core:encoding/json"
 import "core:fmt"
@@ -271,7 +270,7 @@ drive_file_upload :: proc(
 			method = .POST,
 			url = "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&" +
 			"supportsAllDrives=true&fields=id,name,webViewLink,appProperties",
-			headers = []http.Header{{"Content-Type", content_type}},
+			headers = []network_client.Header{{"Content-Type", content_type}},
 			body = transmute([]u8)body,
 		},
 		now,
@@ -886,7 +885,7 @@ drive_permission_request :: proc(
 		return {}, 0, url_error
 	}
 	defer delete(url)
-	request := http.Request {
+	request := network_client.Request {
 		method = .GET,
 		url    = string(url),
 	}

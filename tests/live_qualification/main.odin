@@ -3,7 +3,6 @@ package main
 import google "shared:google"
 import surf "shared:surf"
 import "core:crypto/sha2"
-import tls "core:crypto/tls"
 import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
@@ -51,7 +50,7 @@ Result :: struct {
 	ok:                        bool,
 	reason:                    Reason,
 	provider_kind:             google.Error_Kind,
-	trust_kind:                tls.Root_Error_Kind,
+	trust_kind:                surf.Trust_Roots_Error,
 	provider_status:           int,
 	write_effect:              surf.HTTP_Write_Effect,
 	cells:                     Cells,
@@ -169,21 +168,21 @@ result_provider :: proc(error: google.Error) -> Result {
 	}
 }
 
-probe_http_config :: proc(roots: ^tls.Root_Pool) -> surf.Config {
+probe_http_config :: proc(roots: ^surf.Trust_Roots) -> surf.Config {
 	config := surf.Config {
 		timeout       = 10 * time.Second,
 		setup_timeout = 5 * time.Second,
 		max_body_size = 128 << 10,
 	}
 
-	if roots != nil && roots.count > 0 && roots.count <= len(roots.roots) {
-		config.tls.root_cas = roots.roots[:roots.count]
-	}
+	// Nil trusts the platform's roots; a loaded pool is borrowed until the
+	// client is cleared.
+	config.tls.roots = roots
 
 	return config
 }
 
-probe_trust_error :: proc(error: tls.Root_Error_Kind) -> Result {
+probe_trust_error :: proc(error: surf.Trust_Roots_Error) -> Result {
 	return {schema = 1, reason = .Trust_Root_Error, trust_kind = error, write_effect = .Not_Sent}
 }
 
@@ -197,18 +196,18 @@ probe_permissions :: proc(allow_write: bool) -> string {
 
 probe_live :: proc(scope: Scope, action: Action, run_id: string) -> Result {
 	deadline := time.tick_add(time.tick_now(), 90 * time.Second)
-	roots: tls.Root_Pool
+	roots: surf.Trust_Roots
 	// Client/TLS configurations borrow this stable pool. Register its destruction
 	// before Client so the later Client cleanup runs first on every return path.
-	defer tls.root_pool_destroy(&roots)
-	loaded := tls.root_pool_load_system(&roots)
+	defer surf.trust_roots_destroy(&roots)
+	loaded := surf.trust_roots_load_system(&roots)
 
-	if loaded.kind != .None {
-		return probe_trust_error(loaded.kind)
+	if loaded != .None {
+		return probe_trust_error(loaded)
 	}
 
-	if roots.count == 0 {
-		return probe_trust_error(.No_Certificates)
+	if surf.trust_roots_count(&roots) == 0 {
+		return probe_trust_error(.Invalid_Roots)
 	}
 
 	credentials: google.Credentials

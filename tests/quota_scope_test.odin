@@ -1,7 +1,6 @@
 package tests
 
 import google "shared:google"
-import http "shared:http"
 import surf "shared:surf"
 import "base:runtime"
 import "core:crypto"
@@ -96,7 +95,7 @@ Quota_Provider :: struct {
 	failure: bool,
 }
 quota_provider :: proc(
-	request: http.Request,
+	request: surf.Request,
 	config: surf.Config,
 	allocator: mem.Allocator,
 ) -> (

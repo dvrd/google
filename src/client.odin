@@ -1,6 +1,6 @@
 package google
 
-import http "shared:http"
+import async "shared:async"
 import network_client "shared:surf"
 import "base:runtime"
 import "core:crypto"
@@ -48,7 +48,7 @@ Error :: struct {
 // The callback owns its response exactly as network_client.execute does. It is useful
 // for offline tests; production defaults to the native HTTP/TLS implementation.
 HTTP_Execute :: proc(
-	request: http.Request,
+	request: network_client.Request,
 	config: network_client.Config,
 	allocator: mem.Allocator,
 ) -> (
@@ -149,7 +149,7 @@ access_token :: proc(client: ^Client, now: i64) -> (string, Error) {
 		{
 			method = .POST,
 			url = TOKEN_URL,
-			headers = []http.Header{{"Content-Type", "application/x-www-form-urlencoded"}},
+			headers = []network_client.Header{{"Content-Type", "application/x-www-form-urlencoded"}},
 			body = transmute([]u8)body,
 		},
 	)
@@ -278,7 +278,7 @@ access_token_store :: proc(client: ^Client, now: i64, data: []u8) -> (string, Er
 // Writes are not replayed, including 401, cancellation, transport failure,
 // a transient hint, and an unknown write effect. Reconcile an ambiguous
 // mutation before any caller-chosen retry.
-authenticated_request :: proc(client: ^Client, request: http.Request, now: i64) -> (network_client.Response, Error) {
+authenticated_request :: proc(client: ^Client, request: network_client.Request, now: i64) -> (network_client.Response, Error) {
 	if error := quota_request_check(client, request.url, now); error.kind != .None {
 		return {}, error
 	}
@@ -296,7 +296,7 @@ authenticated_request :: proc(client: ^Client, request: http.Request, now: i64) 
 		return {}, {kind = .Invalid_Credentials}
 	}
 
-	if len(request.headers) > http.MAX_HEADERS || (len(request.headers) > 0 && raw_data(request.headers) == nil) {
+	if len(request.headers) > async.HTTP_MAX_HEADERS || (len(request.headers) > 0 && raw_data(request.headers) == nil) {
 		return {}, {kind = .Invalid_Request}
 	}
 
@@ -313,7 +313,7 @@ authenticated_request :: proc(client: ^Client, request: http.Request, now: i64) 
 
 	copy(authorization[:7], "Bearer ")
 	copy(authorization[7:], token)
-	headers, headers_error := make([]http.Header, len(request.headers) + 1)
+	headers, headers_error := make([]network_client.Header, len(request.headers) + 1)
 
 	if headers_error != nil {
 		return {}, google_allocation_error(.Not_Sent, 0)
@@ -349,7 +349,7 @@ authenticated_request :: proc(client: ^Client, request: http.Request, now: i64) 
 	return response, {}
 }
 
-client_http :: proc(client: ^Client, request: http.Request) -> (network_client.Response, network_client.HTTP_Error) {
+client_http :: proc(client: ^Client, request: network_client.Request) -> (network_client.Response, network_client.HTTP_Error) {
 	config := client.http_config
 	// Never forward credentials or bearer tokens through a redirect.
 	config.max_redirects, config.allow_http = 0, false

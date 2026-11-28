@@ -14,7 +14,7 @@ trap 'rm -rf -- "$work"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 mkdir "$work/shared" "$work/consumer"
-for package in google surf http websocket async; do
+for package in google surf async; do
     source=$dependencies/$package
     [[ "$package" != google ]] || source=$root/src
     mkdir "$work/shared/$package"
