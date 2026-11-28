@@ -533,6 +533,7 @@ validate_result :: proc(value: Value, code: int) -> Error {
 				   "Forbidden",
 				   "Rate_Limited",
 				   "API_Failed",
+				   "Limit_Exceeded",
 			   },
 		   ) ||
 	   !allowed(
@@ -540,12 +541,8 @@ validate_result :: proc(value: Value, code: int) -> Error {
 			   {
 				   "None",
 				   "Invalid_State",
-				   "Read_Failed",
-				   "Bundle_Oversized",
-				   "Invalid_PEM",
-				   "Invalid_Certificate",
-				   "No_Certificates",
-				   "Certificate_Limit",
+				   "Invalid_Roots",
+				   "Limit_Exceeded",
 				   "Allocation_Failed",
 			   },
 		   ) {

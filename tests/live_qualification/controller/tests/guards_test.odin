@@ -175,7 +175,7 @@ real_child_output_deadline_and_trust_redaction :: proc(t: ^testing.T) {
 			q.put(&value, "provider_kind", q.S("None"))
 			q.put(&value, "requests", q.I(0))
 			q.put(&value, "token_exchanges", q.I(0))
-			q.put(&value, "trust_kind", q.S("Read_Failed" if kind == 2 else "fake_private_trust_material"))
+			q.put(&value, "trust_kind", q.S("Invalid_Roots" if kind == 2 else "fake_private_trust_material"))
 
 			if kind == 4 {
 				q.put(&value, "schema", q.B(true))
@@ -217,7 +217,7 @@ real_child_output_deadline_and_trust_redaction :: proc(t: ^testing.T) {
 			)
 
 			if kind == 2 {
-				testing.expect_value(t, q.text(q.get(q.get(result, "last_result"), "trust_kind")), "Read_Failed")
+				testing.expect_value(t, q.text(q.get(q.get(result, "last_result"), "trust_kind")), "Invalid_Roots")
 			}
 		}
 

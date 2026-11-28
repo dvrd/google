@@ -1,5 +1,6 @@
 package main
 
+import q "controller"
 import google "shared:google"
 import surf "shared:surf"
 import "core:encoding/json"
@@ -420,4 +421,55 @@ read_expiry_gate_rejects_stalled_time_and_failed_exchange_without_write :: proc(
 probe_permissions_select_exact_readonly_or_write_pairs :: proc(t: ^testing.T) {
 	testing.expect_value(t, probe_permissions(false), google.SHEETS_READONLY_SCOPE + " " + google.DRIVE_METADATA_SCOPE)
 	testing.expect_value(t, probe_permissions(true), google.SHEETS_SCOPE + " " + google.DRIVE_METADATA_SCOPE)
+}
+
+// The controller accepts only the names it lists. Every value the probe can
+// report, in every enum field of its result, must be one of them, so a new
+// google, surf or probe value fails here instead of on a live run.
+@(test)
+controller_accepts_every_result_value_the_probe_can_print :: proc(t: ^testing.T) {
+	results := make([dynamic]Result)
+	defer delete(results)
+
+	for reason in Reason {
+		append(&results, Result{schema = 1, reason = reason})
+	}
+
+	for kind in google.Error_Kind {
+		append(&results, Result{schema = 1, provider_kind = kind})
+	}
+
+	for kind in surf.Trust_Roots_Error {
+		append(&results, Result{schema = 1, trust_kind = kind})
+	}
+
+	for effect in surf.HTTP_Write_Effect {
+		append(&results, Result{schema = 1, write_effect = effect})
+	}
+
+	for cells in Cells {
+		append(&results, Result{schema = 1, cells = cells})
+	}
+
+	for result in results {
+		data, encode_error := json.marshal(result, {use_enum_names = true})
+
+		if !testing.expect_value(t, encode_error, nil) {
+			continue
+		}
+
+		defer delete(data)
+		// The controller parses into the arena it runs on; here that is the
+		// temporary allocator, freed after every result.
+		defer free_all(context.temp_allocator)
+		refused := result_refused(data)
+		testing.expectf(t, refused == nil, "the controller refuses %s: %v", string(data), refused)
+	}
+}
+
+result_refused :: proc(data: []u8) -> q.Error {
+	context.allocator = context.temp_allocator
+	value := q.parse(data) or_return
+
+	return q.validate_result(value, 2)
 }
