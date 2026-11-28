@@ -659,11 +659,7 @@ drive_file_on_key :: proc(walk: ^Json_Walk, key: string, user: rawptr) -> (consu
 	file.scan.page.id = owned
 	file.seen_id = true
 
-	if error := json_walk_pull(walk); error.kind != .None {
-		return true, error
-	}
-
-	return true, {}
+	return true, json_walk_pull(walk)
 }
 
 drive_files_token :: proc(walk: ^Json_Walk, scan: ^Drive_Files_Scan) -> Error {

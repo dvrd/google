@@ -23,3 +23,5 @@ node_modules/
 *.sqlite-journal
 *.db
 *.db-*
+build/
+.task/

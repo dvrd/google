@@ -1,0 +1,80 @@
+version: '3'
+
+silent: true
+
+# Every task is a command of cmd/tasks, an Odin program built to build/tasks and
+# run from the repository root. ODIN selects the compiler. WEBTOOLS_SHARED selects
+# the shared collection the dependencies come from (default
+# ~/dev/oss/Odin/shared). GOOGLE_TASK_TIMEOUT_SCALE multiplies every deadline.
+# Arguments after -- go to the command.
+
+tasks:
+  check:
+    desc: Type-check every package, run the Odin suites, the vendored consumer and the controller's command line
+    aliases: [default]
+    deps: [tasks]
+    cmds:
+      - build/tasks check
+
+  build:
+    desc: Type-check the library and every program with vet and warnings as errors
+    deps: [tasks]
+    cmds:
+      - build/tasks build {{.CLI_ARGS}}
+
+  test:
+    desc: Stage the checkout and run its Odin suites [--package NAME] [--internal-only] [-- Odin flags]
+    summary: |
+      Runs every directory under tests/ that holds a *_test.odin file against a
+      staged copy of the checkout, with vet, warnings as errors and the bad-memory
+      check. The controller suite runs its cases one at a time.
+
+        task test
+        task test -- --package .
+        task test -- --package live_qualification/controller/tests
+        task test -- -- -define:ODIN_TEST_NAMES=tests.sheets_values_keep_scalars_without_a_json_tree
+    deps: [tasks]
+    cmds:
+      - build/tasks test {{.CLI_ARGS}}
+
+  test:consumer:
+    desc: Build a consumer and the offline suite against a vendored copy of the library
+    deps: [tasks]
+    cmds:
+      - build/tasks consumer
+
+  test:cli:
+    desc: Drive the qualification controller end to end with a fake probe
+    deps: [tasks]
+    cmds:
+      - build/tasks qualify:cli
+
+  qualify:
+    desc: Run the live qualification controller (plan, run, reconcile, cleanup, status)
+    summary: |
+      The only task that can reach Google, and only run, reconcile and cleanup
+      with --live, through the probe that plan recorded. Build the probe first.
+
+        task qualify:probe
+        task qualify -- plan --scope scope.json --binary "$PWD/build/probe" --state-dir state
+        task qualify -- run --scope scope.json --state-dir state --live
+        task qualify -- status --state-dir state
+    deps: [tasks]
+    cmds:
+      - build/tasks qualify {{.CLI_ARGS}}
+
+  qualify:probe:
+    desc: Build the live qualification probe into build/probe
+    deps: [tasks]
+    cmds:
+      - build/tasks qualify:probe {{.CLI_ARGS}}
+
+  tasks:
+    desc: Build the task runner
+    sources:
+      - cmd/tasks/*.odin
+    generates:
+      - build/tasks
+    cmds:
+      - mkdir -p build
+      - '"${ODIN:-odin}" build cmd/tasks -vet -warnings-as-errors -out:build/tasks'
