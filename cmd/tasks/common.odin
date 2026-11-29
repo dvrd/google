@@ -18,7 +18,7 @@ TIMEOUT_SCALE_ENV :: "GOOGLE_TASK_TIMEOUT_SCALE"
 
 // Vet only this repository's packages: the dependencies are vetted in their own
 // repositories.
-VET_PACKAGES :: "-vet-packages:google,tests,main,qualification,qualification_test"
+VET_PACKAGES :: "-vet-packages:google,unit,integration,support,main,qualification,qualification_test"
 
 timeout_scale_parse :: proc(text: string, base: time.Duration) -> (scale: int, ok: bool) {
 	if text == "" {

@@ -6,9 +6,9 @@ import "core:os"
 import "core:sys/posix"
 import "core:time"
 
-CONTROLLER_PACKAGE :: "tests/live_qualification/controller/cmd"
-FAKE_PACKAGE :: "tests/live_qualification/controller/fake"
-PROBE_PACKAGE :: "tests/live_qualification"
+CONTROLLER_PACKAGE :: "tests/e2e/live_qualification/controller/cmd"
+FAKE_PACKAGE :: "tests/e2e/live_qualification/controller/fake"
+PROBE_PACKAGE :: "tests/e2e/live_qualification"
 CONTROLLER_OUTPUT :: "build/qualify"
 PROBE_OUTPUT :: "build/probe"
 

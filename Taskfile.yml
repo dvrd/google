@@ -23,19 +23,46 @@ tasks:
       - build/tasks build {{.CLI_ARGS}}
 
   test:
-    desc: Stage the checkout and run its Odin suites [--package NAME] [--internal-only] [-- Odin flags]
+    desc: Stage the checkout and run its Odin suites [--tier unit|integration|e2e] [--package PATH] [--internal-only] [-- Odin flags]
     summary: |
       Runs every directory under tests/ that holds a *_test.odin file against a
       staged copy of the checkout, with vet, warnings as errors and the bad-memory
       check. The controller suite runs its cases one at a time.
 
+      tests/unit         one <name>_test.odin per src/<name>.odin; no HTTP peer
+      tests/integration  a Client driven through a fake peer, files named
+                         <src name>[_<feature>]_test.odin
+      tests/e2e          the live qualification probe and controller, real processes
+      tests/support      helpers shared by the unit and integration suites
+
+      The run stops before any suite when the layout drifts, such as a src/ file
+      without its unit test.
+
         task test
-        task test -- --package .
-        task test -- --package live_qualification/controller/tests
-        task test -- -- -define:ODIN_TEST_NAMES=tests.sheets_values_keep_scalars_without_a_json_tree
+        task test -- --tier unit
+        task test -- --package e2e/live_qualification/controller/tests
+        task test -- --tier unit -- -define:ODIN_TEST_NAMES=unit.sheets_values_keep_scalars_without_a_json_tree
     deps: [tasks]
     cmds:
       - build/tasks test {{.CLI_ARGS}}
+
+  test:unit:
+    desc: Run the unit suite, one test file per src/ file [-- Odin flags]
+    deps: [tasks]
+    cmds:
+      - build/tasks test --tier unit {{.CLI_ARGS}}
+
+  test:integration:
+    desc: Run the integration suite, the Client against fake peers [-- Odin flags]
+    deps: [tasks]
+    cmds:
+      - build/tasks test --tier integration {{.CLI_ARGS}}
+
+  test:e2e:
+    desc: Run the live qualification probe and controller suites [-- Odin flags]
+    deps: [tasks]
+    cmds:
+      - build/tasks test --tier e2e {{.CLI_ARGS}}
 
   test:consumer:
     desc: Build a consumer and the offline suite against a vendored copy of the library

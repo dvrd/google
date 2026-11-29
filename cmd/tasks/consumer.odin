@@ -13,9 +13,12 @@ main :: proc() {
 }
 `
 
+// The suites that need nothing but the library and its dependencies.
+OFFLINE_TIERS :: []string{"unit", "integration"}
+
 // Copies src/ and every library it imports into a fresh collection, as a
 // project that vendors google would, then builds and runs a consumer and the
-// offline suite against that copy.
+// unit and integration suites against that copy.
 consumer_command :: proc(arguments: []string) -> int {
 	if len(arguments) > 0 {
 		return fail("consumer takes no options")
@@ -43,19 +46,21 @@ consumer_command :: proc(arguments: []string) -> int {
 	if code := run({binary}, timeout = task_timeout(BUILD_TIMEOUT)); code != 0 {
 		return fail("the consumer exited with %d", code)
 	}
-	suite := []string {
-		compiler(),
-		"test",
-		fmt.aprintf("%s/tests", root),
-		"-thread-count:1",
-		"-warnings-as-errors",
-		collection,
-		"-define:ODIN_TEST_THREADS=1",
-		"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
-		fmt.aprintf("-out:%s/tests.bin", work),
-	}
-	if code := run(suite, timeout = task_timeout(SUITE_TIMEOUT)); code != 0 {
-		return code
+	for tier in OFFLINE_TIERS {
+		suite := []string {
+			compiler(),
+			"test",
+			fmt.aprintf("%s/tests/%s", root, tier),
+			"-thread-count:1",
+			"-warnings-as-errors",
+			collection,
+			"-define:ODIN_TEST_THREADS=1",
+			"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+			fmt.aprintf("-out:%s/%s.bin", work, tier),
+		}
+		if code := run(suite, timeout = task_timeout(SUITE_TIMEOUT)); code != 0 {
+			return code
+		}
 	}
 	fmt.println("Clean vendored Google consumer and offline fixtures passed.")
 	return 0

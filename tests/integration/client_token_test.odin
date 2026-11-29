@@ -1,4 +1,4 @@
-package tests
+package integration
 
 import google "shared:google"
 import surf "shared:surf"
@@ -7,15 +7,16 @@ import "core:net"
 import "core:strings"
 import "core:testing"
 
-// Offline token contract. The clock is the injected Unix second. The provider
-// never dials. Overlapping use of one client is outside the contract, so these
-// tests do not race the cache.
-
 TOKEN_LIFETIME :: i64(3600)
+
 TOKEN_SKEW :: i64(60)
+
 CACHED_BODY :: `{"access_token":"cached-token","token_type":"Bearer","expires_in":3600}`
+
 FRESH_BODY :: `{"access_token":"fresh-token","token_type":"Bearer","expires_in":3600}`
+
 OTHER_BODY :: `{"access_token":"other-token","token_type":"Bearer","expires_in":3600}`
+
 NEWER_BODY :: `{"access_token":"newer-token","token_type":"Bearer","expires_in":3600}`
 
 Token_Clock :: struct {
@@ -176,6 +177,40 @@ token_authorizations_delete :: proc(peer: ^Token_Provider) {
 	}
 
 	peer.authorization_count = 0
+}
+
+@(test)
+refresh_uses_surf_contract_and_cleans_owned_responses :: proc(t: ^testing.T) {
+	credentials: google.Credentials
+	testing.expect(t, google.credentials_refresh_token(&credentials, "client", "secret", "refresh").kind == .None)
+	defer google.credentials_clear(&credentials)
+	fixture := Fixture {
+		t        = t,
+		response = `{"access_token":"fixture-token","token_type":"Bearer","expires_in":3600}`,
+		status   = 200,
+	}
+
+	previous := context.user_ptr
+	context.user_ptr = &fixture
+	defer context.user_ptr = previous
+	client := google.Client {
+		credentials     = &credentials,
+		execute         = fake_http,
+		cache_allocator = context.allocator,
+	}
+
+	defer google.client_clear(&client)
+	token, error := google.access_token(&client, 100)
+	testing.expect(t, error.kind == .None && token == "fixture-token")
+	cached, cache_error := google.access_token(&client, 101)
+	testing.expect(t, cache_error.kind == .None && cached == token && fixture.calls == 1)
+	fixture.response = `{"access_token":"bad","token_type":"Bearer","expires_in":3600} {}`
+	token, error = google.access_token(&client, 4000)
+	testing.expect(
+		t,
+		token == "" && error.kind == .Invalid_Response && fixture.calls == 2,
+		"trailing JSON is not a token response",
+	)
 }
 
 @(test)
@@ -604,5 +639,48 @@ google_ambiguous_writes_stay_single_attempts_across_refresh :: proc(t: ^testing.
 		t,
 		client.access_token == "fresh-token" && raw_data(client.access_token) != nil,
 		"a failed write keeps the new borrow and does not send it again",
+	)
+}
+
+@(test)
+unauthorized_writes_are_not_replayed_and_token_bodies_are_bounded :: proc(t: ^testing.T) {
+	credentials: google.Credentials
+	testing.expect(t, google.credentials_refresh_token(&credentials, "client", "secret", "refresh").kind == .None)
+	defer google.credentials_clear(&credentials)
+	fixture := Fixture {
+		t        = t,
+		response = `{}`,
+		status   = 401,
+	}
+
+	previous := context.user_ptr
+	context.user_ptr = &fixture
+	defer context.user_ptr = previous
+	client := google.Client {
+		credentials     = &credentials,
+		execute         = fake_http,
+		cache_allocator = context.allocator,
+	}
+
+	defer google.client_clear(&client)
+	_, token_error := google.access_token_store(
+		&client,
+		100,
+		transmute([]u8)string(`{"access_token":"fixture-token","token_type":"Bearer","expires_in":3600}`),
+	)
+	testing.expect(t, token_error.kind == .None)
+	_, error := google.authenticated_request(&client, {method = .POST, url = google.DRIVE_FILES_URL}, 101)
+	testing.expect(
+		t,
+		error.kind == .Unauthorized && fixture.calls == 1 && client.access_token == "",
+		"401 clears cache without replaying the write",
+	)
+	oversized := make([]u8, 65537)
+	defer delete(oversized)
+	_, error = google.access_token_store(&client, 102, oversized)
+	testing.expect(
+		t,
+		error.kind == .Invalid_Response && client.access_token == "",
+		"oversized token response cannot populate cache",
 	)
 }

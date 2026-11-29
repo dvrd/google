@@ -1,9 +1,8 @@
-package tests
+package integration
 
 import google "shared:google"
 import surf "shared:surf"
 import "base:runtime"
-import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
 import "core:strings"
@@ -17,6 +16,7 @@ Permission_Peer :: struct {
 	mode:   int,
 	valid:  bool,
 }
+
 permission_http :: proc(
 	request: surf.Request,
 	config: surf.Config,
@@ -141,44 +141,11 @@ google_permission_mutation_is_one_post_and_pagination_is_finite :: proc(t: ^test
 	testing.expect_value(t, peer.calls, 2)
 }
 
-@(test)
-google_listing_rejects_incomplete_repeated_and_oversized_pages :: proc(t: ^testing.T) {
-	for body in ([]string {
-			`{}`,
-			`{"files":{}}`,
-			`{"files":[],"incompleteSearch":true}`,
-			`{"files":[],"incompleteSearch":"false"}`,
-			`{"files":[],"nextPageToken":17}`,
-			`{"files":[],"nextPageToken":"same"}`,
-		}) {
-		value, decode_error := google.decode_json(transmute([]u8)body)
-		if !testing.expect_value(t, decode_error, .None) {
-			return
-		}
-		document := google.Document {
-			value     = value,
-			allocator = context.allocator,
-		}
-		error := google.drive_files_page_validate(&document, "same")
-		google.document_destroy(&document)
-		testing.expect_value(t, error.kind, .Invalid_Response)
-	}
-
-	values := make(json.Array, google.DRIVE_PAGE_FILES_MAX + 1)
-	object := make(json.Object)
-	object[strings.clone("files")] = values
-	document := google.Document {
-		value = object,
-	}
-
-	defer json.destroy_value(document.value.(json.Object))
-	testing.expect_value(t, google.drive_files_page_validate(&document, "").kind, .Limit_Exceeded)
-}
-
 Permission_Fault :: struct {
 	base:                 mem.Allocator,
 	fail_at, allocations: int,
 }
+
 permission_allocate :: proc(
 	data: rawptr,
 	mode: mem.Allocator_Mode,
