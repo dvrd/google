@@ -10,7 +10,7 @@ silent: true
 
 tasks:
   check:
-    desc: Type-check every package, run the Odin suites, the vendored consumer and the controller's command line
+    desc: Type-check every package, run the Odin suites, the task runner's suite, the vendored consumer and the controller's command line
     aliases: [default]
     deps: [tasks]
     cmds:
@@ -63,6 +63,18 @@ tasks:
     deps: [tasks]
     cmds:
       - build/tasks test --tier e2e {{.CLI_ARGS}}
+
+  test:tasks:
+    desc: Run the task runner's own suite (release version rules)
+    deps: [tasks]
+    cmds:
+      - build/tasks test:tasks
+
+  version:
+    desc: Show the current version and the one a release of the pending commits produces
+    deps: [tasks]
+    cmds:
+      - build/tasks version
 
   test:consumer:
     desc: Build a consumer and the offline suite against a vendored copy of the library

@@ -1,0 +1,64 @@
+name: Test google
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Read the pinned Odin fork commit and the dependency releases
+        run: |
+          echo "ODIN_COMMIT=$(cat ODIN_COMMIT)" >> "$GITHUB_ENV"
+          echo "ASYNC_COMMIT=$(jq -r '.packages[] | select(.name == "async") | .commit' .krs/packages.json)" >> "$GITHUB_ENV"
+          echo "SURF_COMMIT=$(jq -r '.packages[] | select(.name == "surf") | .commit' .krs/packages.json)" >> "$GITHUB_ENV"
+
+      - name: Check out the Odin fork
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: dvrd/Odin
+          ref: ${{ env.ODIN_COMMIT }}
+          path: odin
+
+      # The commits .krs/packages.json records, so the suites run against the
+      # releases this checkout pins and not newer ones.
+      - name: Check out the pinned async
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: dvrd/async
+          ref: ${{ env.ASYNC_COMMIT }}
+          path: async
+
+      - name: Check out the pinned surf
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: dvrd/surf
+          ref: ${{ env.SURF_COMMIT }}
+          path: surf
+
+      - name: Install dependencies
+        run: brew install llvm go-task
+
+      - name: Build the Odin compiler
+        run: cd odin && PATH="$(brew --prefix llvm)/bin:$PATH" ./build_odin.sh release
+
+      - name: Stage the shared collection
+        run: |
+          mkdir -p "$RUNNER_TEMP/shared"
+          ln -s "$GITHUB_WORKSPACE/async/src" "$RUNNER_TEMP/shared/async"
+          ln -s "$GITHUB_WORKSPACE/surf/src" "$RUNNER_TEMP/shared/surf"
+
+      # Build, the task runner's suite, the unit, integration and e2e suites,
+      # the vendored consumer and the controller's command line. Nothing here
+      # reaches Google: only task qualify with --live does.
+      - name: Run every check
+        run: WEBTOOLS_SHARED="$RUNNER_TEMP/shared" ODIN="$GITHUB_WORKSPACE/odin/odin" task check
