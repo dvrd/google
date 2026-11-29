@@ -8,18 +8,27 @@ import "core:strings"
 
 // Suites whose cases must not overlap: the controller forks real children while
 // other cases hold flock guards on their state directories.
-SERIAL_SUITES :: []string{"tests/live_qualification/controller/tests"}
+SERIAL_SUITES :: []string{"tests/e2e/live_qualification/controller/tests"}
 
 // Every suite is built with these unless the caller's flags already set them.
 SUITE_FLAGS :: []string{"-vet", VET_PACKAGES, "-warnings-as-errors", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"}
 
-// A directory under tests/ holding *_test.odin files. tests/ and tests/<package>/
-// test through shared:google; a private suite, tests/internal or
-// tests/<package>/internal, is compiled inside src/ or src/<package>/ so it sees
-// private names.
+// Every suite lives under one of these directories of tests/:
+//   unit         one <name>_test.odin for each src/<name>.odin, no HTTP peer
+//   integration  <name>[_<feature>]_test.odin driving a Client through a fake
+//                peer, named after the src/<name>.odin the flow enters by
+//   e2e          programs and real processes: the live qualification harness
+TIERS :: []string{"unit", "integration", "e2e"}
+
+// A directory under tests/<tier>/ holding *_test.odin files. It tests through
+// shared:google; a private suite, tests/unit/internal or
+// tests/unit/<package>/internal, is compiled inside src/ or src/<package>/ so it
+// sees private names.
 Suite :: struct {
-	relative: string, // tests, tests/live_qualification, ...
-	owner:    string, // ".", live_qualification, ...
+	relative: string, // tests/unit, tests/e2e/live_qualification, ...
+	tier:     string, // unit, integration, e2e
+	name:     string, // unit, e2e/live_qualification, ... (what --package selects)
+	owner:    string, // the package a private suite is compiled in: ".", drive, ...
 	private:  bool,
 }
 
@@ -27,6 +36,7 @@ Suite :: struct {
 // taken from the shared collection.
 test_command :: proc(arguments: []string) -> int {
 	selected := "all"
+	tier := "all"
 	internal_only := false
 	dependencies := shared_source()
 	user := make([dynamic]string)
@@ -42,9 +52,15 @@ test_command :: proc(arguments: []string) -> int {
 		case "--package":
 			value, ok := option_value(arguments, &index)
 			if !ok || value == "" {
-				return fail("--package needs a suite owner, such as . or live_qualification")
+				return fail("--package needs a suite under tests/, such as unit or e2e/live_qualification")
 			}
-			selected = value
+			selected = strings.trim_suffix(strings.trim_prefix(value, "tests/"), "/")
+		case "--tier":
+			value, ok := option_value(arguments, &index)
+			if !ok || !slice.contains(TIERS, value) {
+				return fail("--tier needs one of unit, integration or e2e")
+			}
+			tier = value
 		case "--internal-only":
 			internal_only = true
 		case "--":
@@ -78,7 +94,14 @@ test_command :: proc(arguments: []string) -> int {
 	if !repository_stage(root, repository) {
 		return fail("cannot stage the checkout")
 	}
-	suites := suites_find(repository, selected, internal_only)
+	if misplaced := layout_problems(repository); len(misplaced) > 0 {
+		fmt.eprintln("Tests are out of layout (see TIERS in cmd/tasks/test.odin):")
+		for problem in misplaced {
+			fmt.eprintln(problem)
+		}
+		return 2
+	}
+	suites := suites_find(repository, selected, tier, internal_only)
 	if len(suites) == 0 {
 		return fail("no matching test suites")
 	}
@@ -173,7 +196,7 @@ flag_given :: proc(user: []string, flag: string) -> bool {
 	return false
 }
 
-suites_find :: proc(repository, selected: string, internal_only: bool) -> []Suite {
+suites_find :: proc(repository, selected, tier: string, internal_only: bool) -> []Suite {
 	directories := make(map[string]bool)
 	walker := os.walker_create(fmt.aprintf("%s/tests", repository))
 	defer os.walker_destroy(&walker)
@@ -190,7 +213,10 @@ suites_find :: proc(repository, selected: string, internal_only: bool) -> []Suit
 	for directory in directories {
 		relative := strings.trim_prefix(directory, fmt.aprintf("%s/", repository))
 		suite := suite_classify(relative)
-		if selected != "all" && suite.owner != selected {
+		if selected != "all" && suite.name != selected {
+			continue
+		}
+		if tier != "all" && suite.tier != tier {
 			continue
 		}
 		if internal_only && !suite.private {
@@ -202,17 +228,73 @@ suites_find :: proc(repository, selected: string, internal_only: bool) -> []Suit
 	return suites[:]
 }
 
+// tests/<tier>[/<path>]. A suite outside a tier has an empty tier, which
+// layout_problems reports.
 suite_classify :: proc(relative: string) -> Suite {
-	switch {
-	case relative == "tests":
-		return {relative = relative, owner = "."}
-	case relative == "tests/internal":
-		return {relative = relative, owner = ".", private = true}
-	case strings.has_suffix(relative, "/internal"):
-		owner := strings.trim_suffix(strings.trim_prefix(relative, "tests/"), "/internal")
-		return {relative = relative, owner = owner, private = true}
+	name := strings.trim_prefix(relative, "tests/")
+	suite := Suite{relative = relative, name = name}
+	for tier in TIERS {
+		if name == tier || strings.has_prefix(name, fmt.aprintf("%s/", tier)) {
+			suite.tier = tier
+		}
 	}
-	return {relative = relative, owner = strings.trim_prefix(relative, "tests/")}
+	if name == fmt.aprintf("%s/internal", suite.tier) {
+		suite.owner, suite.private = ".", true
+	} else if suite.tier != "" && strings.has_suffix(name, "/internal") {
+		suite.owner = strings.trim_suffix(strings.trim_prefix(name, fmt.aprintf("%s/", suite.tier)), "/internal")
+		suite.private = true
+	}
+	return suite
+}
+
+// Each problem with the layout TIERS describes: a suite outside a tier, a unit
+// suite file without its src/ file or the reverse, an integration suite file not
+// named after a src/ file.
+layout_problems :: proc(repository: string) -> []string {
+	problems := make([dynamic]string)
+	sources := make(map[string]bool)
+	entries, _ := os.read_all_directory_by_path(fmt.aprintf("%s/src", repository), context.allocator)
+	for entry in entries {
+		if entry.type == .Regular && strings.has_suffix(entry.name, ".odin") && !strings.has_suffix(entry.name, "_test.odin") {
+			sources[strings.trim_suffix(entry.name, ".odin")] = true
+		}
+	}
+	for suite in suites_find(repository, "all", "all", false) {
+		if suite.tier == "" {
+			append(&problems, fmt.aprintf("%s: not under tests/unit, tests/integration or tests/e2e", suite.relative))
+		}
+	}
+	unit := make(map[string]bool)
+	for tier in ([]string{"unit", "integration"}) {
+		files, _ := os.read_all_directory_by_path(fmt.aprintf("%s/tests/%s", repository, tier), context.allocator)
+		for file in files {
+			if file.type != .Regular || !strings.has_suffix(file.name, "_test.odin") {
+				continue
+			}
+			stem := strings.trim_suffix(file.name, "_test.odin")
+			if tier == "unit" {
+				unit[stem] = true
+				if !sources[stem] {
+					append(&problems, fmt.aprintf("tests/unit/%s: no src/%s.odin", file.name, stem))
+				}
+				continue
+			}
+			named := false
+			for source in sources {
+				named ||= stem == source || strings.has_prefix(stem, fmt.aprintf("%s_", source))
+			}
+			if !named {
+				append(&problems, fmt.aprintf("tests/integration/%s: not named <src file>[_<feature>]_test.odin", file.name))
+			}
+		}
+	}
+	for source in sources {
+		if !unit[source] {
+			append(&problems, fmt.aprintf("src/%s.odin: no tests/unit/%s_test.odin", source, source))
+		}
+	}
+	slice.sort(problems[:])
+	return problems[:]
 }
 
 // The directory a suite is compiled in: its own, or for a private suite the
@@ -220,6 +302,10 @@ suite_classify :: proc(relative: string) -> Suite {
 suite_target :: proc(repository: string, suite: Suite) -> (target: string, ok: bool) {
 	if !suite.private {
 		return fmt.aprintf("%s/%s", repository, suite.relative), true
+	}
+	if suite.tier != "unit" {
+		fail("private tests %s belong under tests/unit", suite.relative)
+		return "", false
 	}
 	if suite.owner == "." {
 		return fmt.aprintf("%s/src", repository), true
