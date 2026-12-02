@@ -1,22 +1,18 @@
 name: Release google
 
 on:
-  # pull_request_target is blocked on public repositories. This job checks out
-  # main and never runs the pull request's code, and a same-repository merge
-  # can still grant contents: write.
-  pull_request:
+  # A push of the merge commit. pull_request_target does not start on a public
+  # repository, and closing the pull request did not start a workflow either.
+  # The commit message is the one `gh pr merge --merge` writes.
+  push:
     branches: [main]
-    types: [closed]
 
 permissions:
   contents: write
 
 jobs:
   publish:
-    if: >-
-      github.event.pull_request.merged == true &&
-      github.event.pull_request.head.ref == 'develop' &&
-      github.event.pull_request.head.repo.full_name == github.repository
+    if: contains(github.event.head_commit.message, format('from {0}/develop', github.repository_owner))
     concurrency:
       group: google-main-releases
       cancel-in-progress: false
@@ -31,7 +27,7 @@ jobs:
       - name: Publish the version that the merged commits produce
         env:
           GH_TOKEN: ${{ github.token }}
-          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          MERGE_SHA: ${{ github.sha }}
         shell: bash
         run: |
           set -euo pipefail
