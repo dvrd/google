@@ -47,6 +47,6 @@ While the major number is 0, a breaking change bumps the minor number, so no rel
 
 If publication fails, rerun **Release google** in GitHub Actions. A later merge also releases every commit that an earlier failed run left unpublished.
 
-GitHub blocks `pull_request_target` on a public repository unless an Actions event policy allows it. This repository allows that event only for `.github/workflows/release.yml`. Without that policy the merge publishes nothing, and the run does not appear in the workflow list.
+The workflow triggers on `pull_request` for a closed pull request, not on `pull_request_target`. GitHub blocks `pull_request_target` on a public repository, and that event no longer starts the job. The job checks out `main` and publishes the merge commit; it does not run the pull request's code. A merge from this repository supplies the `contents: write` token.
 
 Never tag by hand while the repository has a GitHub remote: the workflow owns the tags. Merging into `main` publishes a version that consumers pin, so do it only when a release was asked for.
