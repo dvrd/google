@@ -1,7 +1,10 @@
 name: Release google
 
 on:
-  pull_request_target:
+  # pull_request_target is blocked on public repositories. This job checks out
+  # main and never runs the pull request's code, and a same-repository merge
+  # can still grant contents: write.
+  pull_request:
     branches: [main]
     types: [closed]
 
