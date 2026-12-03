@@ -405,3 +405,87 @@ drive_mutations_record_method_url_and_body :: proc(t: ^testing.T) {
 	testing.expect_value(t, invalid_trash.kind, google.Error_Kind.Invalid_Request)
 	testing.expect_value(t, peer.calls, 0)
 }
+
+Drive_Upload_Peer :: struct {
+	base:   mem.Allocator,
+	calls:  int,
+	method: surf.Method,
+	url:    [512]u8,
+	url_n:  int,
+	body:   [2048]u8,
+	body_n: int,
+}
+
+drive_upload_http :: proc(
+	request: surf.Request,
+	config: surf.Config,
+	allocator: mem.Allocator,
+) -> (
+	surf.Response,
+	surf.HTTP_Error,
+) {
+	peer := cast(^Drive_Upload_Peer)context.user_ptr
+	peer.calls += 1
+	peer.method = request.method
+	peer.url_n = copy(peer.url[:], request.url)
+	peer.body_n = copy(peer.body[:], string(request.body))
+	response := surf.Response{status = 200, allocator = peer.base}
+	response.body_storage = make([dynamic]u8, 0, len(`{"id":"file-1"}`), peer.base)
+	append(&response.body_storage, ..transmute([]u8)string(`{"id":"file-1"}`))
+	response.body = response.body_storage[:]
+	return response, {}
+}
+
+@(test)
+drive_upload_rejects_media_types_that_break_framing :: proc(t: ^testing.T) {
+	peer := Drive_Upload_Peer{base = context.allocator}
+	previous := context.user_ptr
+	context.user_ptr = &peer
+	defer context.user_ptr = previous
+	credentials: google.Credentials
+	client := google.Client {
+		credentials  = &credentials,
+		execute      = drive_upload_http,
+		access_token = "synthetic",
+		expires_at   = 10000,
+	}
+	content := transmute([]u8)string("hello")
+	metadata := google.Drive_Metadata{name = "ledger", mimeType = "application/pdf"}
+	for mime in ([]string{"application/pdf", "image/svg+xml", ""}) {
+		document, error := google.drive_file_upload(&client, metadata, content, 1000, mime)
+		if testing.expect_value(t, error.kind, google.Error_Kind.None) {
+			google.document_destroy(&document)
+		}
+		body := string(peer.body[:peer.body_n])
+	url := string(peer.url[:peer.url_n])
+		expected_mime := mime if mime != "" else metadata.mimeType
+		testing.expect_value(t, peer.method, surf.Method.POST)
+		testing.expect(t, strings.contains(url, "uploadType=multipart"))
+		testing.expect(t, strings.has_prefix(url, "https://www.googleapis.com/upload/drive/v3/files?"))
+		expected_header := fmt.aprintf("Content-Type: %s", expected_mime)
+		testing.expect(t, strings.contains(body, expected_header))
+		delete(expected_header)
+		testing.expect_value(t, peer.calls, 1)
+		peer.calls = 0
+	}
+
+	for bad_mime in ([]string{"text/plain\r\nX-Injected: 1", "application/x-bot_mesa_drive_multipart_boundary"}) {
+		_, error := google.drive_file_upload(&client, metadata, content, 1000, bad_mime)
+		testing.expect_value(t, error.kind, google.Error_Kind.Invalid_Request)
+		testing.expect_value(t, peer.calls, 0)
+	}
+	bad_metadata := google.Drive_Metadata{name = "ledger", mimeType = "text/plain\nX"}
+	_, error := google.drive_file_upload(&client, bad_metadata, content, 1000)
+	testing.expect_value(t, error.kind, google.Error_Kind.Invalid_Request)
+	testing.expect_value(t, peer.calls, 0)
+
+	boundary_content := transmute([]u8)string("bot_mesa_drive_multipart_boundary")
+	document, boundary_error := google.drive_file_upload(&client, metadata, boundary_content, 1000)
+	if testing.expect_value(t, boundary_error.kind, google.Error_Kind.None) {
+		google.document_destroy(&document)
+	}
+	boundary_body := string(peer.body[:peer.body_n])
+	testing.expect_value(t, peer.calls, 1)
+	testing.expect(t, strings.contains(boundary_body, "--bot_mesa_drive_multipart_boundary_"))
+	testing.expect(t, !strings.contains(boundary_body, "--bot_mesa_drive_multipart_boundary--"))
+}
