@@ -296,7 +296,41 @@ authenticated_request :: proc(client: ^Client, request: network_client.Request, 
 		return {}, {kind = .Invalid_Credentials}
 	}
 
-	if len(request.headers) > async.HTTP_MAX_HEADERS || (len(request.headers) > 0 && raw_data(request.headers) == nil) {
+	if len(request.headers) > 0 && raw_data(request.headers) == nil {
+		return {}, {kind = .Invalid_Request}
+	}
+
+	authorization_name := "authorization"
+
+	for header in request.headers {
+		if len(header.name) != len(authorization_name) {
+			continue
+		}
+
+		matches_authorization := true
+
+		for index in 0 ..< len(header.name) {
+			c := header.name[index]
+
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+
+			if c != authorization_name[index] {
+				matches_authorization = false
+				break
+			}
+		}
+
+		if matches_authorization {
+			return {}, {kind = .Invalid_Request}
+		}
+	}
+
+	// HTTP/1.1 request_validate_profile keeps five slots (MAX_HEADERS - 5); this client adds Authorization.
+	HTTP1_RESERVED_HEADER_SLOTS :: 5
+	AUTHORIZATION_HEADER_SLOTS :: 1
+	if len(request.headers) + AUTHORIZATION_HEADER_SLOTS > async.HTTP_MAX_HEADERS - HTTP1_RESERVED_HEADER_SLOTS {
 		return {}, {kind = .Invalid_Request}
 	}
 
