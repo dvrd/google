@@ -492,7 +492,7 @@ sheets_values_write :: proc(
 	spreadsheet_id: string,
 	updates: []Value_Update,
 	now: i64,
-	input: Value_Input = .User_Entered,
+	input: Value_Input = .Raw,
 ) -> (
 	Write_Result,
 	Error,
