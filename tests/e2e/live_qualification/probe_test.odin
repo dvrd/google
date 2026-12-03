@@ -5,7 +5,9 @@ import google "shared:google"
 import surf "shared:surf"
 import "core:encoding/json"
 import "core:mem"
+import "core:os"
 import "core:strings"
+import p "core:sys/posix"
 import "core:testing"
 import "core:time"
 
@@ -472,4 +474,43 @@ result_refused :: proc(data: []u8) -> q.Error {
 	value := q.parse(data) or_return
 
 	return q.validate_result(value, 2)
+}
+
+// The probe refuses a credential whose bytes differ from the digest the
+// controller computed, before any trust or network work, and refuses a file
+// that is not private even when the digest matches.
+@(test)
+probe_refuses_credential_digest_mismatch_and_non_private_file :: proc(t: ^testing.T) {
+	root, temp_error := os.make_directory_temp("", "google-probe-credential-", context.allocator)
+	if !testing.expect_value(t, temp_error, nil) {
+		return
+	}
+	defer delete(root)
+	defer os.remove_all(root)
+
+	path := q.path_join(root, "credential.json")
+	defer delete(path)
+	material := "fake-private-material"
+	testing.expect_value(t, os.write_entire_file(path, material), nil)
+	name := strings.clone_to_cstring(path)
+	defer delete(name)
+	testing.expect(t, p.chmod(name, {.IRUSR, .IWUSR}) == {})
+
+	digest := q.hash(transmute([]u8)material)
+	defer delete(digest)
+	other := q.hash(transmute([]u8)string("changed-private-material"))
+	defer delete(other)
+
+	scope := TEST_SCOPE
+	scope.credential_file = path
+	result := probe_live(scope, .Read, TEST_RUN, other)
+	testing.expect(t, !result.ok)
+	testing.expect_value(t, result.reason, Reason.Credential_Error)
+	testing.expect_value(t, result.requests, 0)
+
+	testing.expect(t, p.chmod(name, {.IRUSR, .IWUSR, .IRGRP}) == {})
+	result = probe_live(scope, .Read, TEST_RUN, digest)
+	testing.expect(t, !result.ok)
+	testing.expect_value(t, result.reason, Reason.Credential_Error)
+	testing.expect_value(t, result.requests, 0)
 }

@@ -98,6 +98,28 @@ hash :: proc(data: []u8) -> string {
 
 	return string(encoded)
 }
+credential_hash_fd :: proc(fd: p.FD) -> (digest: string, failure: Error) {
+	info: p.stat_t
+	if p.fstat(fd, &info) != {} || info.st_size <= 0 || info.st_size > 65536 {
+		return "", "PRIVATE_FILE_REQUIRED"
+	}
+
+	data := make([]u8, int(info.st_size))
+	defer {
+		crypto.zero_explicit(raw_data(data), len(data))
+		delete(data)
+	}
+	used := 0
+	for used < len(data) {
+		n := p.read(fd, raw_data(data[used:]), c.size_t(int(len(data)) - used))
+		if n <= 0 {
+			return "", "PRIVATE_FILE_REQUIRED"
+		}
+		used += int(n)
+	}
+
+	return hash(data), nil
+}
 
 // All returned JSON is owned by the caller's arena; no provider output is logged.
 parse :: proc(data: []u8) -> (Value, Error) {
@@ -726,6 +748,8 @@ native :: proc(args: Args, state: Value, action: string, deadline: time.Tick) ->
 			action,
 			"--scope-sha256",
 			scope_digest,
+			"--credential-sha256",
+			text(get(state, "credential_sha256")),
 		},
 		bounded_deadline,
 	) or_return
@@ -784,20 +808,27 @@ run :: proc(args: Args, launcher: Launcher = native) -> (value: Value, failure: 
 	}
 
 	scope, digest := manifest(args.scope) or_return
-	credential := p.open(
-		strings.clone_to_cstring(text(get(scope, "credential_file"))),
-		{.NOFOLLOW, .NONBLOCK, .CLOEXEC},
-	)
+	credential_name := strings.clone_to_cstring(text(get(scope, "credential_file")))
+	defer delete(credential_name)
+	credential := p.open(credential_name, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
 
 	if credential < 0 {
 		return {}, "PRIVATE_FILE_REQUIRED"
-	}; error := private_fd(credential); p.close(credential); if error != nil {
+	}
+	error := private_fd(credential)
+	credential_digest := ""
+	if error == nil {
+		credential_digest, error = credential_hash_fd(credential)
+	}
+	p.close(credential)
+	if error != nil {
 		return {}, error
 	}
 
 	owner := locked(args.state_dir) or_return
 	defer p.close(owner)
 	state := load_state(args.state_dir) or_return
+	put(&state, "credential_sha256", S(credential_digest))
 	binary := binary_hash(text(get(state, "binary"))) or_return
 	_, write_ok := get(state, "allow_write").(j.Boolean)
 	if text(get(state, "scope_sha256")) != digest ||

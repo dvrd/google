@@ -2,12 +2,15 @@ package main
 
 import google "shared:google"
 import surf "shared:surf"
+import "core:c"
+import "core:crypto"
 import "core:crypto/sha2"
 import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import p "core:sys/posix"
 import "core:time"
 
 QUALIFICATION_NAME :: "Webtools Qualification"
@@ -194,7 +197,96 @@ probe_permissions :: proc(allow_write: bool) -> string {
 	return google.SHEETS_READONLY_SCOPE + " " + google.DRIVE_METADATA_SCOPE
 }
 
-probe_live :: proc(scope: Scope, action: Action, run_id: string) -> Result {
+probe_credential_hash_valid :: proc(value: string) -> bool {
+	if len(value) != 64 {
+		return false
+	}
+
+	for c in value {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+
+	return true
+}
+
+probe_credentials :: proc(scope: Scope, expected_sha256: string) -> (credentials: google.Credentials, valid: bool) {
+	name := strings.clone_to_cstring(scope.credential_file)
+	defer delete(name)
+	fd := p.open(name, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
+
+	if fd < 0 {
+		return {}, false
+	}
+	defer if fd >= 0 {
+		p.close(fd)
+	}
+
+	info: p.stat_t
+	if p.fstat(fd, &info) != {} ||
+	   !p.S_ISREG(info.st_mode) ||
+	   info.st_uid != p.geteuid() ||
+	   u32(transmute(p._mode_t)info.st_mode) & 0o7777 != 0o600 ||
+	   info.st_nlink != 1 ||
+	   info.st_size <= 0 ||
+	   info.st_size > 65536 {
+		return {}, false
+	}
+
+	data := make([]u8, int(info.st_size))
+	defer {
+		crypto.zero_explicit(raw_data(data), len(data))
+		delete(data)
+	}
+	used := 0
+	for used < len(data) {
+		n := p.read(fd, raw_data(data[used:]), c.size_t(int(len(data)) - used))
+		if n <= 0 {
+			return {}, false
+		}
+		used += int(n)
+	}
+
+	p.close(fd)
+	fd = -1
+
+	hash: sha2.Context_256
+	sha2.init_256(&hash)
+	sha2.update(&hash, data)
+	digest: [32]u8
+	sha2.final(&hash, digest[:])
+	encoded, encode_error := hex.encode(digest[:])
+	if encode_error != nil {
+		return {}, false
+	}
+	defer delete(encoded)
+
+	if string(encoded) != expected_sha256 {
+		return {}, false
+	}
+
+	permissions := probe_permissions(scope.allow_write)
+	if error := google.credentials_service_account(&credentials, data); error.kind != .None {
+		google.credentials_clear(&credentials)
+		return {}, false
+	}
+	if error := google.credentials_set_scope(&credentials, permissions); error.kind != .None {
+		google.credentials_clear(&credentials)
+		return {}, false
+	}
+
+	return credentials, true
+}
+
+probe_live :: proc(scope: Scope, action: Action, run_id, credential_sha256: string) -> Result {
+	credentials, valid := probe_credentials(scope, credential_sha256)
+
+	if !valid {
+		return {schema = 1, reason = .Credential_Error}
+	}
+	defer google.credentials_clear(&credentials)
+
 	deadline := time.tick_add(time.tick_now(), 90 * time.Second)
 	roots: surf.Trust_Roots
 	// Client/TLS configurations borrow this stable pool. Register its destruction
@@ -210,15 +302,6 @@ probe_live :: proc(scope: Scope, action: Action, run_id: string) -> Result {
 		return probe_trust_error(.Invalid_Roots)
 	}
 
-	credentials: google.Credentials
-	permissions := probe_permissions(scope.allow_write)
-	error := google.credentials_service_account_file_scoped(&credentials, scope.credential_file, permissions)
-
-	if error.kind != .None {
-		return {schema = 1, reason = .Credential_Error}
-	}
-
-	defer google.credentials_clear(&credentials)
 	peer := Probe_Context {
 		scope    = scope,
 		action   = action,
@@ -245,11 +328,13 @@ probe_live :: proc(scope: Scope, action: Action, run_id: string) -> Result {
 }
 
 main_run :: proc() -> Result {
-	if len(os.args) != 9 ||
+	if len(os.args) != 11 ||
 	   os.args[1] != "--scope" ||
 	   os.args[3] != "--run-id" ||
 	   os.args[5] != "--action" ||
 	   os.args[7] != "--scope-sha256" ||
+	   os.args[9] != "--credential-sha256" ||
+	   !probe_credential_hash_valid(os.args[10]) ||
 	   !run_id_valid(os.args[4]) {
 		return {schema = 1, reason = .Invalid_Arguments}
 	}
@@ -301,7 +386,7 @@ main_run :: proc() -> Result {
 
 	defer json.destroy_value(document)
 
-	return probe_live(scope, action, os.args[4])
+	return probe_live(scope, action, os.args[4], os.args[10])
 }
 
 main :: proc() {
