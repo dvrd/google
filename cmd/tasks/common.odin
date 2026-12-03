@@ -301,6 +301,15 @@ spawn :: proc(options: Spawn) -> (child: Child, ok: bool) {
 		posix.execvp(arguments[0], raw_data(arguments))
 		posix._exit(127)
 	}
+	for _, index in options.command {
+		delete(arguments[index])
+	}
+	for _, index in options.environment {
+		delete(variables[index])
+	}
+	delete(directory)
+	delete(arguments)
+	delete(variables)
 	posix.close(null)
 	if pid < 0 {
 		return {}, false
@@ -373,13 +382,69 @@ run :: proc(command: []string, directory := "", timeout: time.Duration = 0, envi
 	return code
 }
 
-// The standard output of a short command.
-output :: proc(command: []string, directory := "") -> (text: string, code: int) {
-	state, stdout, _, error := os.process_exec({command = command, working_dir = directory}, context.allocator)
-	if error != nil {
+// The standard output of a command, bounded by the task deadline by default.
+output :: proc(command: []string, directory := "", timeout: time.Duration = 0) -> (text: string, code: int) {
+	deadline := task_timeout(BUILD_TIMEOUT) if timeout == 0 else timeout
+	started := time.tick_now()
+	pipes: [2]posix.FD
+	if posix.pipe(&pipes) != .OK {
 		return "", 127
 	}
-	return string(stdout), state.exit_code
+	child, ok := spawn({command = command, directory = directory, stdin = -1, stdout = pipes[1], stderr = -1})
+	posix.close(pipes[1])
+	if !ok {
+		posix.close(pipes[0])
+		return "", 127
+	}
+	flags := posix.fcntl(pipes[0], .GETFL)
+	if flags < 0 || posix.fcntl(pipes[0], .SETFL, flags | transmute(c.int)posix.O_Flags{.NONBLOCK}) < 0 {
+		posix.close(pipes[0])
+		stop(&child)
+		return "", 127
+	}
+
+	buffer := make([dynamic]u8)
+	for {
+		chunk: [4096]u8
+		count := posix.read(pipes[0], raw_data(&chunk), len(chunk))
+		if count > 0 {
+			append(&buffer, ..chunk[:int(count)])
+		} else if count < 0 && posix.errno() != .EAGAIN && posix.errno() != .EWOULDBLOCK && posix.errno() != .EINTR {
+			posix.close(pipes[0])
+			stop(&child)
+			delete(buffer)
+			return "", 127
+		}
+
+		result := posix.waitpid(child.pid, &child.status, {.NOHANG})
+		if result == child.pid {
+			child.reaped = true
+			// Drain bytes written before the child exited.
+			for {
+				count = posix.read(pipes[0], raw_data(&chunk), len(chunk))
+				if count > 0 {
+					append(&buffer, ..chunk[:int(count)])
+				} else {
+					break
+				}
+			}
+			posix.close(pipes[0])
+			return string(buffer[:]), exit_code(child.status)
+		}
+		if result < 0 && posix.errno() != .EINTR {
+			posix.close(pipes[0])
+			stop(&child)
+			delete(buffer)
+			return "", 127
+		}
+		if time.tick_since(started) >= deadline {
+			posix.close(pipes[0])
+			stop(&child)
+			delete(buffer)
+			return "", 124
+		}
+		time.sleep(5 * time.Millisecond)
+	}
 }
 
 read_text :: proc(path: string) -> string {
