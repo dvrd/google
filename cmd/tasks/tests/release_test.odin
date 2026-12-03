@@ -1,7 +1,24 @@
 package tasks_test
 
 import tasks ".."
+import "core:strings"
 import "core:testing"
+import "core:time"
+
+@(test)
+output_captures_stdout :: proc(t: ^testing.T) {
+	text, code := tasks.output({"git", "--version"}, timeout = 5 * time.Second)
+	testing.expect_value(t, code, 0)
+	testing.expect(t, strings.contains(text, "git version"))
+	delete(text)
+}
+
+@(test)
+output_stops_at_the_deadline :: proc(t: ^testing.T) {
+	text, code := tasks.output({"sleep", "5"}, timeout = 200 * time.Millisecond)
+	testing.expect_value(t, code, 124)
+	delete(text)
+}
 
 @(test)
 version_parse_accepts_only_stable_tags :: proc(t: ^testing.T) {

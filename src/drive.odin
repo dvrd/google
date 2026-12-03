@@ -160,6 +160,26 @@ drive_export_mime_valid :: proc(export_mime: string) -> bool {
 	return true
 }
 
+drive_upload_mime_valid :: proc(upload_mime: string) -> bool {
+	if len(upload_mime) == 0 || len(upload_mime) > DRIVE_EXPORT_MIME_BYTES_MAX {
+		return false
+	}
+
+	slash_count := 0
+	for c, i in transmute([]u8)upload_mime {
+		if c == '/' {
+			slash_count += 1
+			if i == 0 || i == len(upload_mime) - 1 {
+				return false
+			}
+		} else if !is_lower(c) && !is_upper(c) && !is_digit(c) && c != '+' && c != '.' && c != '-' {
+			return false
+		}
+	}
+
+	return slash_count == 1
+}
+
 drive_file_get :: proc(client: ^Client, file_id: string, now: i64) -> (Document, Error) {
 	if !spreadsheet_id_valid(file_id) {
 		return {}, {kind = .Invalid_Request}
@@ -236,6 +256,10 @@ drive_file_upload :: proc(
 	if metadata.name == "" || metadata.mimeType == "" || len(content) == 0 {
 		return {}, {kind = .Invalid_Request}
 	}
+	part_mime := content_mime if content_mime != "" else metadata.mimeType
+	if !drive_upload_mime_valid(part_mime) {
+		return {}, {kind = .Invalid_Request}
+	}
 
 	encoded, je := json.marshal(metadata)
 	if je != nil {
@@ -245,9 +269,20 @@ drive_file_upload :: proc(
 	defer delete(encoded)
 	boundary := strings.clone("bot_mesa_drive_multipart_boundary")
 	defer delete(boundary)
-	// Prevent uploaded bytes from terminating a MIME part, including PDFs.
-	for strings.contains(cast(string)content, boundary) || strings.contains(cast(string)encoded, boundary) {
+	// Prevent the bytes, metadata, or part header from colliding with MIME framing.
+	for extra in 0 ..= 64 {
+		if !strings.contains(cast(string)content, boundary) &&
+		   !strings.contains(cast(string)encoded, boundary) &&
+		   !strings.contains(part_mime, boundary) {
+			break
+		}
+		if extra == 64 {
+			return {}, {kind = .Invalid_Request}
+		}
 		grown := fmt.aprintf("%s_", boundary)
+		if grown == "" {
+			return {}, google_allocation_error(.Not_Sent, 0)
+		}
 		delete(boundary)
 		boundary = grown
 	}
@@ -257,10 +292,13 @@ drive_file_upload :: proc(
 		boundary,
 		encoded,
 		boundary,
-		content_mime == "" ? metadata.mimeType : content_mime,
+		part_mime,
 		content,
 		boundary,
 	)
+	if body == "" {
+		return {}, google_allocation_error(.Not_Sent, 0)
+	}
 	defer delete(body)
 	content_type := fmt.aprintf("multipart/related; boundary=%s", boundary)
 	defer delete(content_type)

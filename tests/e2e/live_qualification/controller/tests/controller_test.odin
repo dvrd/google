@@ -3,6 +3,7 @@ package qualification_test
 
 import q ".."
 import j "core:encoding/json"
+import "core:crypto"
 import "core:mem"
 import "core:os"
 import "core:strings"
@@ -79,6 +80,7 @@ outcome :: proc(ok := true, cells := "Empty", effect := "Response_Received") -> 
 Fake :: struct {
 	t:      ^testing.T,
 	mode:   int,
+	credential: string,
 	calls:  [dynamic]string,
 	status: i64,
 	kind:   string,
@@ -89,6 +91,23 @@ launch :: proc(args: q.Args, state: q.Value, action: string, _: time.Tick) -> (v
 	durable, e := q.load_state(args.state_dir)
 	testing.expect(fake.t, e == nil)
 	phase := q.text(q.get(durable, "phase"))
+
+	if fake.mode == 12 && action == "read" {
+		write_file(fake.credential, "changed-private-material")
+		bytes, read_error := q.read_private(fake.credential)
+		defer {
+			if bytes != nil {
+				crypto.zero_explicit(raw_data(bytes), len(bytes))
+				delete(bytes)
+			}
+		}
+		if !testing.expect(fake.t, read_error == nil && q.hash(bytes) != q.text(q.get(state, "credential_sha256"))) {
+			return {}, "credential digest did not mismatch"
+		}
+		bad := outcome(false, cells = "Unverified", effect = "Not_Sent")
+		q.put(&bad, "reason", q.S("Credential_Error"))
+		return bad, nil
+	}
 
 	if action != "reconcile" {
 		testing.expect_value(
@@ -173,8 +192,9 @@ with_case :: proc(t: ^testing.T, kind: int) {
 	}
 
 	fake := Fake {
-		t    = t,
-		mode = kind,
+		t          = t,
+		mode       = kind,
+		credential = f.credential,
 	}; context.user_ptr = &fake
 	result, error := q.run(f.args, launch)
 	testing.expect(t, error == nil)
@@ -239,11 +259,21 @@ with_case :: proc(t: ^testing.T, kind: int) {
 		testing.expect_value(t, phase, "CLEANUP_INTENT")
 		testing.expect_value(t, q.text(q.get(q.get(result, "write_result"), "write_effect")), "Response_Received")
 		testing.expect_value(t, q.text(q.get(q.get(result, "cleanup_result"), "write_effect")), "Not_Sent")
+	case 12:
+		testing.expect_value(t, phase, "READ_INTENT")
+		testing.expect(t, !q.boolean(q.get(result, "qualified")))
+		testing.expect_value(t, len(fake.calls), 1)
 	case:
 		testing.expect_value(t, phase, "COMPLETE")
 		testing.expect_value(t, len(fake.calls), 3)
 	}
 }
+
+@(test)
+credential_digest_mismatch_refuses_probe_success :: proc(t: ^testing.T) {
+	with_case(t, 12)
+}
+
 @(test)
 plan_does_not_open_credentials :: proc(t: ^testing.T) {
 	with_case(t, 10)

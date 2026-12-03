@@ -211,12 +211,27 @@ permission_fault_case :: proc(t: ^testing.T, fail_at: int, paged := false) -> in
 		testing.expect_value(t, error.kind, .Allocation_Failed)
 		testing.expect_value(t, error.http.allocation, .Out_Of_Memory)
 
-		if peer.calls == 0 {
+		if paged {
+			paged_effects := [13]surf.HTTP_Write_Effect{
+				.Not_Sent,
+				.Not_Sent,
+				.Not_Sent,
+				.Response_Received,
+				.Response_Received,
+				.Response_Received,
+				.Response_Received,
+				.Response_Received,
+				.Not_Sent,
+				.Not_Sent,
+				.Not_Sent,
+				.Response_Received,
+				.Response_Received,
+			}
+			testing.expect_value(t, error.http.write_effect, paged_effects[fail_at - 1])
+		} else if peer.calls == 0 {
 			testing.expect_value(t, error.http.write_effect, .Not_Sent)
-		} else if !paged {
-			testing.expect_value(t, error.http.write_effect, .Response_Received)
 		} else {
-			testing.expect(t, error.http.write_effect == .Not_Sent || error.http.write_effect == .Response_Received)
+			testing.expect_value(t, error.http.write_effect, .Response_Received)
 		}
 
 		if error.http.write_effect == .Not_Sent {

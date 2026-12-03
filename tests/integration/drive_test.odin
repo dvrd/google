@@ -8,6 +8,57 @@ import "core:mem"
 import "core:strings"
 import "core:testing"
 
+Drive_Mutation_Peer :: struct {
+	base:    mem.Allocator,
+	calls:   int,
+	method:  [8]u8,
+	method_n: int,
+	url:     [512]u8,
+	url_n:   int,
+	body:    [2048]u8,
+	body_n:  int,
+}
+
+drive_mutation_http :: proc(
+	request: surf.Request,
+	config: surf.Config,
+	allocator: mem.Allocator,
+) -> (
+	surf.Response,
+	surf.HTTP_Error,
+) {
+	peer := cast(^Drive_Mutation_Peer)context.user_ptr
+	peer.calls += 1
+	#partial switch request.method {
+	case .GET:
+		peer.method_n = copy(peer.method[:], "GET")
+	case .POST:
+		peer.method_n = copy(peer.method[:], "POST")
+	case .PATCH:
+		peer.method_n = copy(peer.method[:], "PATCH")
+	case:
+		peer.method_n = copy(peer.method[:], "OTHER")
+	}
+	peer.url_n = copy(peer.url[:], request.url)
+	peer.body_n = copy(peer.body[:], string(request.body))
+	response_body := `{"id":"file-1"}`
+	if request.method == .GET {
+		response_body = "hello"
+	}
+	response := surf.Response{status = 200, allocator = peer.base}
+	response.body_storage = make([dynamic]u8, 0, len(response_body), peer.base)
+	append(&response.body_storage, ..transmute([]u8)response_body)
+	response.body = response.body_storage[:]
+	return response, {}
+}
+
+drive_mutation_peer_reset :: proc(peer: ^Drive_Mutation_Peer) {
+	peer.calls = 0
+	peer.method_n = 0
+	peer.url_n = 0
+	peer.body_n = 0
+}
+
 @(test)
 drive_list_rejects_an_oversized_page_before_building_its_tree :: proc(t: ^testing.T) {
 	base := context.allocator
@@ -237,4 +288,204 @@ drive_file_export_encodes_the_media_type_and_rejects_others :: proc(t: ^testing.
 	_, invalid := google.drive_file_export(&client, "../file", "application/pdf", 1000)
 	testing.expect_value(t, invalid.kind, google.Error_Kind.Invalid_Request)
 	testing.expect_value(t, peer.calls, 1)
+}
+
+@(test)
+drive_mutations_record_method_url_and_body :: proc(t: ^testing.T) {
+	peer := Drive_Mutation_Peer{base = context.allocator}
+	previous := context.user_ptr
+	context.user_ptr = &peer
+	defer context.user_ptr = previous
+	credentials: google.Credentials
+	client := google.Client {
+		credentials  = &credentials,
+		execute      = drive_mutation_http,
+		access_token = "synthetic",
+		expires_at   = 10000,
+	}
+
+	created, create_error := google.drive_file_create(
+		&client,
+		google.Drive_Metadata{name = "ledger", mimeType = "application/pdf"},
+		1000,
+	)
+	google.document_destroy(&created)
+	testing.expect_value(t, create_error.kind, google.Error_Kind.None)
+	testing.expect_value(t, peer.calls, 1)
+	testing.expect_value(t, string(peer.method[:peer.method_n]), "POST")
+	testing.expect(t, strings.contains(string(peer.url[:peer.url_n]), "supportsAllDrives=true"))
+	testing.expect(t, strings.contains(string(peer.url[:peer.url_n]), "fields=id,name,webViewLink,appProperties"))
+	testing.expect(t, !strings.contains(string(peer.url[:peer.url_n]), "/upload/"))
+	testing.expect(t, strings.contains(string(peer.body[:peer.body_n]), `"name":"ledger"`))
+
+	drive_mutation_peer_reset(&peer)
+	moved, move_error := google.drive_file_update(
+		&client,
+		"file-1",
+		google.Drive_Metadata{},
+		1000,
+		"folder-a",
+		"folder-b",
+	)
+	google.document_destroy(&moved)
+	testing.expect_value(t, move_error.kind, google.Error_Kind.None)
+	testing.expect_value(t, peer.calls, 1)
+	testing.expect_value(t, string(peer.method[:peer.method_n]), "PATCH")
+	testing.expect(t, strings.contains(string(peer.url[:peer.url_n]), "addParents=folder-a"))
+	testing.expect(t, strings.contains(string(peer.url[:peer.url_n]), "removeParents=folder-b"))
+	testing.expect(t, strings.contains(string(peer.url[:peer.url_n]), "supportsAllDrives=true"))
+	testing.expect(t, !strings.contains(string(peer.body[:peer.body_n]), "folder-a"))
+	testing.expect(t, !strings.contains(string(peer.body[:peer.body_n]), "folder-b"))
+
+	drive_mutation_peer_reset(&peer)
+	trashed, trash_error := google.drive_file_trash(&client, "file-1", 1000)
+	google.document_destroy(&trashed)
+	testing.expect_value(t, trash_error.kind, google.Error_Kind.None)
+	testing.expect_value(t, peer.calls, 1)
+	testing.expect_value(t, string(peer.method[:peer.method_n]), "PATCH")
+	testing.expect_value(
+		t,
+		string(peer.url[:peer.url_n]),
+		google.DRIVE_FILES_URL + "/file-1?supportsAllDrives=true&fields=id,trashed",
+	)
+	testing.expect_value(t, string(peer.body[:peer.body_n]), `{"trashed":true}`)
+
+	drive_mutation_peer_reset(&peer)
+	copied, copy_error := google.drive_file_copy(
+		&client,
+		"file-1",
+		google.Drive_Metadata{name = "copy"},
+		1000,
+	)
+	google.document_destroy(&copied)
+	testing.expect_value(t, copy_error.kind, google.Error_Kind.None)
+	testing.expect_value(t, peer.calls, 1)
+	testing.expect_value(t, string(peer.method[:peer.method_n]), "POST")
+	testing.expect(t, strings.contains(string(peer.url[:peer.url_n]), "/file-1/copy?"))
+	testing.expect(t, strings.contains(string(peer.url[:peer.url_n]), "supportsAllDrives=true"))
+	testing.expect(t, strings.contains(string(peer.body[:peer.body_n]), `"name":"copy"`))
+
+	drive_mutation_peer_reset(&peer)
+	download, download_error := google.drive_file_download(&client, "file-1", 1000)
+	defer surf.response_destroy(&download)
+	testing.expect_value(t, download_error.kind, google.Error_Kind.None)
+	testing.expect_value(t, string(download.body), "hello")
+	testing.expect_value(t, peer.calls, 1)
+	testing.expect_value(t, string(peer.method[:peer.method_n]), "GET")
+	testing.expect(t, strings.contains(string(peer.url[:peer.url_n]), "alt=media"))
+	testing.expect(t, strings.contains(string(peer.url[:peer.url_n]), "supportsAllDrives=true"))
+	testing.expect_value(t, peer.body_n, 0)
+
+	drive_mutation_peer_reset(&peer)
+	exported, export_error := google.drive_document_export_text(&client, "file-1", 1000)
+	defer surf.response_destroy(&exported)
+	testing.expect_value(t, export_error.kind, google.Error_Kind.None)
+	testing.expect_value(t, string(exported.body), "hello")
+	testing.expect_value(t, peer.calls, 1)
+	testing.expect_value(t, string(peer.method[:peer.method_n]), "GET")
+	testing.expect(
+		t,
+		strings.contains(string(peer.url[:peer.url_n]), "/export?mimeType=text%2Fplain"),
+	)
+	testing.expect_value(t, peer.body_n, 0)
+
+	drive_mutation_peer_reset(&peer)
+	_, invalid_create := google.drive_file_create(&client, google.Drive_Metadata{}, 1000)
+	testing.expect_value(t, invalid_create.kind, google.Error_Kind.Invalid_Request)
+	testing.expect_value(t, peer.calls, 0)
+	_, invalid_move := google.drive_file_update(
+		&client,
+		"file-1",
+		google.Drive_Metadata{parents = []string{"folder-a"}},
+		1000,
+	)
+	testing.expect_value(t, invalid_move.kind, google.Error_Kind.Invalid_Request)
+	testing.expect_value(t, peer.calls, 0)
+	_, invalid_trash := google.drive_file_trash(&client, "../file", 1000)
+	testing.expect_value(t, invalid_trash.kind, google.Error_Kind.Invalid_Request)
+	testing.expect_value(t, peer.calls, 0)
+}
+
+Drive_Upload_Peer :: struct {
+	base:   mem.Allocator,
+	calls:  int,
+	method: surf.Method,
+	url:    [512]u8,
+	url_n:  int,
+	body:   [2048]u8,
+	body_n: int,
+}
+
+drive_upload_http :: proc(
+	request: surf.Request,
+	config: surf.Config,
+	allocator: mem.Allocator,
+) -> (
+	surf.Response,
+	surf.HTTP_Error,
+) {
+	peer := cast(^Drive_Upload_Peer)context.user_ptr
+	peer.calls += 1
+	peer.method = request.method
+	peer.url_n = copy(peer.url[:], request.url)
+	peer.body_n = copy(peer.body[:], string(request.body))
+	response := surf.Response{status = 200, allocator = peer.base}
+	response.body_storage = make([dynamic]u8, 0, len(`{"id":"file-1"}`), peer.base)
+	append(&response.body_storage, ..transmute([]u8)string(`{"id":"file-1"}`))
+	response.body = response.body_storage[:]
+	return response, {}
+}
+
+@(test)
+drive_upload_rejects_media_types_that_break_framing :: proc(t: ^testing.T) {
+	peer := Drive_Upload_Peer{base = context.allocator}
+	previous := context.user_ptr
+	context.user_ptr = &peer
+	defer context.user_ptr = previous
+	credentials: google.Credentials
+	client := google.Client {
+		credentials  = &credentials,
+		execute      = drive_upload_http,
+		access_token = "synthetic",
+		expires_at   = 10000,
+	}
+	content := transmute([]u8)string("hello")
+	metadata := google.Drive_Metadata{name = "ledger", mimeType = "application/pdf"}
+	for mime in ([]string{"application/pdf", "image/svg+xml", ""}) {
+		document, error := google.drive_file_upload(&client, metadata, content, 1000, mime)
+		if testing.expect_value(t, error.kind, google.Error_Kind.None) {
+			google.document_destroy(&document)
+		}
+		body := string(peer.body[:peer.body_n])
+	url := string(peer.url[:peer.url_n])
+		expected_mime := mime if mime != "" else metadata.mimeType
+		testing.expect_value(t, peer.method, surf.Method.POST)
+		testing.expect(t, strings.contains(url, "uploadType=multipart"))
+		testing.expect(t, strings.has_prefix(url, "https://www.googleapis.com/upload/drive/v3/files?"))
+		expected_header := fmt.aprintf("Content-Type: %s", expected_mime)
+		testing.expect(t, strings.contains(body, expected_header))
+		delete(expected_header)
+		testing.expect_value(t, peer.calls, 1)
+		peer.calls = 0
+	}
+
+	for bad_mime in ([]string{"text/plain\r\nX-Injected: 1", "application/x-bot_mesa_drive_multipart_boundary"}) {
+		_, error := google.drive_file_upload(&client, metadata, content, 1000, bad_mime)
+		testing.expect_value(t, error.kind, google.Error_Kind.Invalid_Request)
+		testing.expect_value(t, peer.calls, 0)
+	}
+	bad_metadata := google.Drive_Metadata{name = "ledger", mimeType = "text/plain\nX"}
+	_, error := google.drive_file_upload(&client, bad_metadata, content, 1000)
+	testing.expect_value(t, error.kind, google.Error_Kind.Invalid_Request)
+	testing.expect_value(t, peer.calls, 0)
+
+	boundary_content := transmute([]u8)string("bot_mesa_drive_multipart_boundary")
+	document, boundary_error := google.drive_file_upload(&client, metadata, boundary_content, 1000)
+	if testing.expect_value(t, boundary_error.kind, google.Error_Kind.None) {
+		google.document_destroy(&document)
+	}
+	boundary_body := string(peer.body[:peer.body_n])
+	testing.expect_value(t, peer.calls, 1)
+	testing.expect(t, strings.contains(boundary_body, "--bot_mesa_drive_multipart_boundary_"))
+	testing.expect(t, !strings.contains(boundary_body, "--bot_mesa_drive_multipart_boundary--"))
 }
