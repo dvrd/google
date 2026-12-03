@@ -7,6 +7,7 @@ import "core:crypto/rsa"
 import "core:encoding/base64"
 import "core:encoding/json"
 import "core:encoding/pem"
+import "core:fmt"
 import "core:mem"
 import "core:net"
 import "core:strings"
@@ -15,6 +16,74 @@ import "core:testing"
 TOKEN_LIFETIME :: i64(3600)
 
 TOKEN_SKEW :: i64(60)
+
+@(test)
+authorization_is_counted_against_the_header_cap :: proc(t: ^testing.T) {
+	fixture := Fixture {
+		t        = t,
+		response = `{}`,
+		status   = 200,
+	}
+
+	previous := context.user_ptr
+	context.user_ptr = &fixture
+	defer context.user_ptr = previous
+	credentials: google.Credentials
+	client := google.Client {
+		credentials  = &credentials,
+		execute      = fake_http,
+		access_token = "synthetic",
+		expires_at   = 10000,
+	}
+	defer google.client_clear(&client)
+
+	for count in ([3]int{0, 122, 123}) {
+		headers := make([]surf.Header, count)
+		names := make([dynamic]string)
+
+		for index in 0 ..< count {
+			name := fmt.aprintf("H%d", index)
+			append(&names, name)
+			headers[index] = {name, "v"}
+		}
+
+		fixture.calls = 0
+		response, error := google.authenticated_request(
+			&client,
+			{method = .GET, url = google.SHEETS_URL + "fixture", headers = headers},
+			1000,
+		)
+		surf.response_destroy(&response)
+		if count == 123 {
+			testing.expect_value(t, error.kind, google.Error_Kind.Invalid_Request)
+			testing.expect_value(t, fixture.calls, 0)
+		} else {
+			testing.expect_value(t, error.kind, google.Error_Kind.None)
+			testing.expect_value(t, fixture.calls, 1)
+		}
+
+		delete(headers)
+
+		for name in names {
+			delete(name)
+		}
+
+		delete(names)
+	}
+
+	authorization := make([]surf.Header, 1)
+	authorization[0] = {"authorization", "v"}
+	fixture.calls = 0
+	response, error := google.authenticated_request(
+		&client,
+		{method = .GET, url = google.SHEETS_URL + "fixture", headers = authorization},
+		1000,
+	)
+	surf.response_destroy(&response)
+	testing.expect_value(t, error.kind, google.Error_Kind.Invalid_Request)
+	testing.expect_value(t, fixture.calls, 0)
+	delete(authorization)
+}
 
 CACHED_BODY :: `{"access_token":"cached-token","token_type":"Bearer","expires_in":3600}`
 
