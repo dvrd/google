@@ -217,6 +217,8 @@ Sheet_Parse :: struct {
 	range_at:   int,
 	cursor:     int,
 	seen_range: bool,
+	seen_values: bool,
+	seen_dimension: bool,
 }
 
 sheets_values_walk :: proc(body: []u8, values: ^Values, range_at: int) -> (Sheet_Grid_Size, Error) {
@@ -270,9 +272,16 @@ sheets_values_on_key :: proc(walk: ^Json_Walk, key: string, user: rawptr) -> (co
 	case "range":
 		return true, sheets_take_range(walk, parse)
 	case "majorDimension":
-		return true, sheets_take_dimension(walk)
+		return true, sheets_take_dimension(walk, parse)
 	case "values":
-		return true, sheets_take_rows(walk, parse)
+		if parse.seen_values {
+			return true, {kind = .Invalid_Response}
+		}
+		rows_error := sheets_take_rows(walk, parse)
+		if rows_error.kind == .None {
+			parse.seen_values = true
+		}
+		return true, rows_error
 	}
 
 	return false, {}
@@ -306,7 +315,11 @@ sheets_take_range :: proc(walk: ^Json_Walk, parse: ^Sheet_Parse) -> Error {
 	return json_walk_pull(walk)
 }
 
-sheets_take_dimension :: proc(walk: ^Json_Walk) -> Error {
+sheets_take_dimension :: proc(walk: ^Json_Walk, parse: ^Sheet_Parse) -> Error {
+	if parse.seen_dimension {
+		return {kind = .Invalid_Response}
+	}
+
 	buf: [16]u8
 	value, error := json_walk_string(walk, buf[:])
 
@@ -314,6 +327,7 @@ sheets_take_dimension :: proc(walk: ^Json_Walk) -> Error {
 		return {kind = .Invalid_Response}
 	}
 
+	parse.seen_dimension = true
 	return {}
 }
 

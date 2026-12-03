@@ -103,6 +103,49 @@ sheets_values_keep_scalars_without_a_json_tree :: proc(t: ^testing.T) {
 }
 
 @(test)
+sheets_values_reject_a_second_grid_after_the_key_budget :: proc(t: ^testing.T) {
+	body := strings.builder_make()
+	defer strings.builder_destroy(&body)
+	strings.write_string(&body, `{"range":"Sheet1!A1","majorDimension":"ROWS","values":[["a"]]`)
+	for i in 0 ..< 64 {
+		strings.write_string(&body, ",\"k")
+		strings.write_int(&body, i)
+		strings.write_string(&body, `":0`)
+	}
+	strings.write_string(&body, `,"values":[["b"]]}`)
+	duplicate_values_body := strings.to_string(body)
+	_, duplicate_values_error := google.sheets_values_decode(transmute([]u8)duplicate_values_body)
+	testing.expect_value(t, duplicate_values_error.kind, .Invalid_Response)
+
+	dimension_body := strings.builder_make()
+	defer strings.builder_destroy(&dimension_body)
+	strings.write_string(&dimension_body, `{"range":"Sheet1!A1","majorDimension":"ROWS","values":[["a"]]`)
+	for i in 0 ..< 64 {
+		strings.write_string(&dimension_body, ",\"k")
+		strings.write_int(&dimension_body, i)
+		strings.write_string(&dimension_body, `":0`)
+	}
+	strings.write_string(&dimension_body, `,"majorDimension":"ROWS"}`)
+	duplicate_dimension_body := strings.to_string(dimension_body)
+	_, duplicate_dimension_error := google.sheets_values_decode(transmute([]u8)duplicate_dimension_body)
+	testing.expect_value(t, duplicate_dimension_error.kind, .Invalid_Response)
+
+	legal_body := `{"range":"Sheet1!A1","majorDimension":"ROWS","values":[["a"]]}`
+	values, legal_error := google.sheets_values_decode(transmute([]u8)legal_body)
+
+	if testing.expect_value(t, legal_error.kind, .None) {
+		defer google.values_destroy(&values)
+		if testing.expect_value(t, len(values.rows), 1) && testing.expect_value(t, len(values.rows[0]), 1) {
+			cell, ok := values.rows[0][0].(string)
+			testing.expect(t, ok && cell == "a")
+		}
+	}
+
+	_, duplicate_values_simple_error := google.sheets_values_decode(transmute([]u8)string(`{"range":"Sheet1!A1","majorDimension":"ROWS","values":[["a"]],"values":[["b"]]}`))
+	testing.expect_value(t, duplicate_values_simple_error.kind, .Invalid_Response)
+}
+
+@(test)
 sheets_values_report_row_and_cell_caps_before_storing_them :: proc(t: ^testing.T) {
 	over_cells := grid_body(1, google.SHEETS_VALUES_CELLS_MAX + 1)
 	defer delete(over_cells)
