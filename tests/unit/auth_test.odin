@@ -81,6 +81,61 @@ credential_file_rejects_oversized_and_malformed_input :: proc(t: ^testing.T) {
 	testing.expect(t, error.kind == .Invalid_Private_Key, "malformed PEM is rejected")
 }
 
+@(test)
+service_account_rejects_foreign_token_uri_and_allows_missing_uri :: proc(t: ^testing.T) {
+	encoded, pem_error := pem.encode("PRIVATE KEY", #load("testdata/import_rsa_openssl_2048.der"))
+	if !testing.expect_value(t, pem_error, nil) {
+		return
+	}
+	defer {
+		crypto.zero_explicit(raw_data(encoded), len(encoded))
+		delete(encoded)
+	}
+	foreign_data, foreign_error := json.marshal(struct {
+		type, client_email, private_key, token_uri: string,
+	}{"service_account", "fixture@example.test", string(encoded), "https://example.invalid/token"})
+	if !testing.expect_value(t, foreign_error, nil) {
+		return
+	}
+	defer {
+		crypto.zero_explicit(raw_data(foreign_data), len(foreign_data))
+		delete(foreign_data)
+	}
+	missing_uri_data, missing_uri_error := json.marshal(struct {
+		type, client_email, private_key: string,
+	}{"service_account", "fixture@example.test", string(encoded)})
+	if !testing.expect_value(t, missing_uri_error, nil) {
+		return
+	}
+	defer {
+		crypto.zero_explicit(raw_data(missing_uri_data), len(missing_uri_data))
+		delete(missing_uri_data)
+	}
+	file, open_error := os.create_temp_file("", "google-token-uri-fixture-*")
+	if !testing.expect(t, open_error == nil) {
+		return
+	}
+	path, path_error := strings.clone(os.name(file))
+	os.close(file)
+	if !testing.expect_value(t, path_error, nil) {
+		return
+	}
+	defer delete(path)
+	defer os.remove(path)
+	credentials: google.Credentials
+	defer google.credentials_clear(&credentials)
+	if !testing.expect_value(t, os.write_entire_file(path, foreign_data), nil) {
+		return
+	}
+	error := google.credentials_service_account_file(&credentials, path)
+	testing.expect_value(t, error.kind, .Invalid_Credentials)
+	if !testing.expect_value(t, os.write_entire_file(path, missing_uri_data), nil) {
+		return
+	}
+	error = google.credentials_service_account_file(&credentials, path)
+	testing.expect_value(t, error.kind, .None)
+}
+
 Scope_Fault_Allocator :: struct {
 	base: mem.Allocator,
 	deny: bool,
