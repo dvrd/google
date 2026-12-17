@@ -1,15 +1,20 @@
 package integration
 
-import surf "shared:surf"
+import "shared:async"
+import "shared:surf"
+import "core:io"
 import "core:mem"
 import "core:strings"
 import "core:testing"
+
+// A transport that failed without saying how.
+IO_FAILURE :: surf.Error(io.Error.Unknown)
 
 Fixture :: struct {
 	t:        ^testing.T,
 	calls:    int,
 	response: string,
-	status:   int,
+	status:   async.HTTP_Status,
 }
 
 fake_http :: proc(
@@ -40,7 +45,7 @@ fake_http :: proc(
 
 Drive_Fields_Peer :: struct {
 	base:   mem.Allocator,
-	status: int,
+	status: async.HTTP_Status,
 	body:   string,
 	calls:  int,
 	url:    [512]u8,

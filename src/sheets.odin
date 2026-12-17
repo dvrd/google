@@ -1,7 +1,7 @@
 package google
 
-import async "shared:async"
-import network_client "shared:surf"
+import "shared:async"
+import "shared:surf"
 import "core:encoding/json"
 import "core:fmt"
 import "core:math"
@@ -16,7 +16,7 @@ SHEETS_URL :: "https://sheets.googleapis.com/v4/spreadsheets/"
 SHEETS_METADATA_FIELDS :: "spreadsheetId%2Csheets%28properties%28sheetId%2Ctitle%2CgridProperties%29%29"
 
 @(rodata)
-JSON_HEADERS := []network_client.Header{{"Content-Type", "application/json"}}
+JSON_HEADERS := []surf.Header{{"Content-Type", "application/json"}}
 
 // A Document owns its JSON tree until destroy.
 Document :: struct {
@@ -142,7 +142,7 @@ sheets_values_get :: proc(
 		return {}, err
 	}
 
-	defer network_client.response_destroy(&response)
+	defer surf.response_destroy(&response)
 	values, decode_error := sheets_values_decode(response.body)
 
 	if decode_error.kind == .Allocation_Failed {
@@ -657,20 +657,20 @@ sheets_developer_metadata_get :: proc(
 	return google_request(client, {method = .GET, url = url}, now)
 }
 
-google_request :: proc(client: ^Client, request: network_client.Request, now: i64) -> (Document, Error) {
+google_request :: proc(client: ^Client, request: surf.Request, now: i64) -> (Document, Error) {
 	response, err := authenticated_request(client, request, now)
 
 	if err.kind != .None {
 		return {}, err
 	}
 
-	defer network_client.response_destroy(&response)
+	defer surf.response_destroy(&response)
 
 	return response_document(response)
 }
 
 // The body must be exactly one JSON object; the Document owns the parsed tree.
-response_document :: proc(response: network_client.Response) -> (Document, Error) {
+response_document :: proc(response: surf.Response) -> (Document, Error) {
 	value, je := decode_json(response.body)
 
 	if je != .None {

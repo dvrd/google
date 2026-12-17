@@ -1,7 +1,8 @@
 package main
 
 import google "shared:google"
-import surf "shared:surf"
+import "shared:async"
+import "shared:surf"
 import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
@@ -71,11 +72,11 @@ guarded_execute :: proc(
 ) {
 	peer := cast(^Probe_Context)context.user_ptr
 	if peer == nil || peer.requests >= 24 || !request_allowed(peer, request) {
-		return {}, {kind = .Invalid_Config, write_effect = .Not_Sent}
+		return {}, {cause = async.Error(async.General_Error.Invalid_Config), write_effect = .Not_Sent}
 	}
 	remaining := time.tick_diff(time.tick_now(), peer.deadline)
 	if remaining <= 0 {
-		return {}, {kind = .Deadline_Failed, phase = .Deadline, write_effect = .Not_Sent}
+		return {}, {cause = async.Error(async.General_Error.Deadline_Exceeded), phase = .Deadline, write_effect = .Not_Sent}
 	}
 	bounded := config
 	bounded.timeout = min(10 * time.Second, remaining)

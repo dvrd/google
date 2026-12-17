@@ -1,7 +1,8 @@
 package integration
 
 import google "shared:google"
-import surf "shared:surf"
+import "shared:async"
+import "shared:surf"
 import "core:crypto"
 import "core:crypto/rsa"
 import "core:encoding/base64"
@@ -22,7 +23,7 @@ authorization_is_counted_against_the_header_cap :: proc(t: ^testing.T) {
 	fixture := Fixture {
 		t        = t,
 		response = `{}`,
-		status   = 200,
+		status   = .OK,
 	}
 
 	previous := context.user_ptr
@@ -114,10 +115,10 @@ Token_Provider :: struct {
 	t:                        ^testing.T,
 	refresh_calls, api_calls: int,
 	exchange:                 Token_Exchange,
-	refresh_status:           int,
+	refresh_status:           async.HTTP_Status,
 	refresh_body:             string,
 	token_request_body:       string,
-	api_status:               int,
+	api_status:               async.HTTP_Status,
 	api_body:                 string,
 	api_transport:            surf.HTTP_Error,
 	authorizations:           [8]string,
@@ -166,15 +167,14 @@ token_provider :: proc(
 
 		switch peer.exchange {
 		case .Refresh:
-			return token_provider_response(allocator, 200, peer.refresh_body)
+			return token_provider_response(allocator, .OK, peer.refresh_body)
 		case .Refresh_Fields:
-			return token_provider_response(allocator, 200, peer.refresh_body)
+			return token_provider_response(allocator, .OK, peer.refresh_body)
 		case .Service_Account:
-			return token_provider_response(allocator, 200, peer.refresh_body)
+			return token_provider_response(allocator, .OK, peer.refresh_body)
 		case .Cancel:
 			return {}, {
-				kind = .IO_Failed,
-				transport = net.Connection_Error.Cancelled,
+				cause = async.Error(net.Connection_Error.Cancelled),
 				phase = .Cancellation,
 				write_effect = .Not_Sent,
 			}
@@ -183,7 +183,7 @@ token_provider :: proc(
 		case .Malformed:
 			return token_provider_response(
 				allocator,
-				200,
+				.OK,
 				`{"access_token":"x","token_type":"Bearer","expires_in":3600} {}`,
 			)
 		}
@@ -197,20 +197,20 @@ token_provider :: proc(
 
 		if peer.authorization_count >= len(peer.authorizations) {
 			testing.expect(peer.t, false, "authorization capture bound")
-			return {}, {kind = .Invalid_Config}
+			return {}, {cause = async.Error(async.General_Error.Invalid_Config)}
 		}
 
 		owned, allocation_error := strings.clone(header.value)
 
 		if allocation_error != nil {
 			testing.expect(peer.t, false, "authorization clone")
-			return {}, {kind = .Allocation_Failed}
+			return {}, {cause = async.Error(allocation_error)}
 		}
 
 		peer.authorizations[peer.authorization_count] = owned
 		peer.authorization_count += 1
 	}
-	if peer.api_transport.kind != .None {
+	if peer.api_transport.cause != nil {
 		return {}, peer.api_transport
 	}
 	return token_provider_response(allocator, peer.api_status, peer.api_body)
@@ -218,7 +218,7 @@ token_provider :: proc(
 
 token_provider_response :: proc(
 	allocator: mem.Allocator,
-	status: int,
+	status: async.HTTP_Status,
 	body: string,
 ) -> (
 	surf.Response,
@@ -360,7 +360,7 @@ refresh_uses_surf_contract_and_cleans_owned_responses :: proc(t: ^testing.T) {
 	fixture := Fixture {
 		t        = t,
 		response = `{"access_token":"fixture-token","token_type":"Bearer","expires_in":3600}`,
-		status   = 200,
+		status   = .OK,
 	}
 
 	previous := context.user_ptr
@@ -396,7 +396,7 @@ google_serialized_simultaneous_expiry_refreshes_once_per_client :: proc(t: ^test
 		t            = t,
 		exchange     = .Refresh,
 		refresh_body = FRESH_BODY,
-		api_status   = 200,
+		api_status   = .OK,
 		api_body     = `{}`,
 	}
 
@@ -523,7 +523,7 @@ google_cancelled_refresh_returns_no_borrow_and_parks_no_waiter :: proc(t: ^testi
 		)
 		testing.expect_value(t, cancel_error.kind, .HTTP_Failed)
 		testing.expect_value(t, cancel_error.http.phase, .Cancellation)
-		testing.expect_value(t, cancel_error.http.transport, net.Network_Error(net.Connection_Error.Cancelled))
+		testing.expect_value(t, surf.error_cause(cancel_error.http), async.Error(net.Connection_Error.Cancelled))
 		testing.expect_value(t, cancel_error.http.write_effect, .Not_Sent)
 		testing.expect_value(t, cancel_error.retry_hint, .None)
 		testing.expect_value(t, client.expires_at, kept)
@@ -555,7 +555,7 @@ google_failed_refresh_keeps_the_cache_and_returns_no_borrow :: proc(t: ^testing.
 	peer := Token_Provider {
 		t              = t,
 		exchange       = .Reject,
-		refresh_status = 401,
+		refresh_status = .Unauthorized,
 	}
 
 	previous := context.user_ptr
@@ -580,7 +580,7 @@ google_failed_refresh_keeps_the_cache_and_returns_no_borrow :: proc(t: ^testing.
 	rejected, reject_error := google.access_token(&client, clock.now)
 	testing.expect(t, rejected == "" && client.access_token == "cached-token")
 	testing.expect_value(t, reject_error.kind, .Unauthorized)
-	testing.expect_value(t, reject_error.status, 401)
+	testing.expect_value(t, reject_error.status, .Unauthorized)
 	testing.expect_value(t, reject_error.retry_hint, .None)
 	testing.expect_value(t, client.expires_at, kept)
 	testing.expect_value(t, peer.refresh_calls, 1)
@@ -627,7 +627,7 @@ google_token_invalidation_drops_the_borrow_without_replaying_the_write :: proc(t
 		t            = t,
 		exchange     = .Refresh,
 		refresh_body = FRESH_BODY,
-		api_status   = 401,
+		api_status   = .Unauthorized,
 		api_body     = `{}`,
 	}
 
@@ -677,14 +677,14 @@ google_token_invalidation_drops_the_borrow_without_replaying_the_write :: proc(t
 	)
 	surf.response_destroy(&denied)
 	testing.expect_value(t, denied_error.kind, .Unauthorized)
-	testing.expect_value(t, denied_error.status, 401)
+	testing.expect_value(t, denied_error.status, .Unauthorized)
 	testing.expect_value(t, peer.api_calls, 1)
 	testing.expect_value(t, peer.refresh_calls, 1)
 	testing.expect_value(t, client.access_token, "")
 	testing.expect_value(t, peer.authorization_count, 1)
 	testing.expect_value(t, peer.authorizations[0], "Bearer fresh-token")
 
-	peer.api_status = 200
+	peer.api_status = .OK
 	peer.api_body = `{"files":[]}`
 	peer.refresh_body = NEWER_BODY
 	followed, follow_error := google.authenticated_request(
@@ -715,11 +715,10 @@ google_ambiguous_writes_stay_single_attempts_across_refresh :: proc(t: ^testing.
 		t = t,
 		exchange = .Refresh,
 		refresh_body = FRESH_BODY,
-		api_status = 200,
+		api_status = .OK,
 		api_body = `{}`,
 		api_transport = {
-			kind = .IO_Failed,
-			transport = net.Connection_Error.Cancelled,
+			cause = async.Error(net.Connection_Error.Cancelled),
 			phase = .Cancellation,
 			write_effect = .Not_Sent,
 		},
@@ -757,7 +756,7 @@ google_ambiguous_writes_stay_single_attempts_across_refresh :: proc(t: ^testing.
 	testing.expect_value(t, client.access_token, "cached-token")
 
 	peer.api_transport = {
-		kind         = .IO_Failed,
+		cause        = IO_FAILURE,
 		phase        = .Write,
 		write_effect = .Unknown,
 	}
@@ -771,12 +770,12 @@ google_ambiguous_writes_stay_single_attempts_across_refresh :: proc(t: ^testing.
 	testing.expect_value(t, client.access_token, "cached-token")
 
 	peer.api_transport = {}
-	peer.api_status = 500
+	peer.api_status = .Internal_Server_Error
 	peer.api_body = `{"error":{"message":"backend error"}}`
 	transient, transient_error := google.authenticated_request(&client, request, clock.now)
 	surf.response_destroy(&transient)
 	testing.expect_value(t, transient_error.kind, .API_Failed)
-	testing.expect_value(t, transient_error.status, 500)
+	testing.expect_value(t, transient_error.status, .Internal_Server_Error)
 	testing.expect_value(t, transient_error.retry_hint, .Transient)
 	testing.expect_value(t, peer.api_calls, 3)
 	testing.expect_value(t, peer.refresh_calls, 0)
@@ -802,7 +801,7 @@ google_ambiguous_writes_stay_single_attempts_across_refresh :: proc(t: ^testing.
 	refreshed_write, write_error := google.authenticated_request(&client, request, clock.now)
 	surf.response_destroy(&refreshed_write)
 	testing.expect_value(t, write_error.kind, .API_Failed)
-	testing.expect_value(t, write_error.status, 500)
+	testing.expect_value(t, write_error.status, .Internal_Server_Error)
 	testing.expect_value(t, write_error.retry_hint, .Transient)
 	testing.expect_value(t, peer.refresh_calls, 2)
 	testing.expect_value(t, peer.api_calls, 4)
@@ -823,7 +822,7 @@ unauthorized_writes_are_not_replayed_and_token_bodies_are_bounded :: proc(t: ^te
 	fixture := Fixture {
 		t        = t,
 		response = `{}`,
-		status   = 401,
+		status   = .Unauthorized,
 	}
 
 	previous := context.user_ptr

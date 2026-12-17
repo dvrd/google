@@ -1,7 +1,7 @@
 package integration
 
 import google "shared:google"
-import surf "shared:surf"
+import "shared:surf"
 import "core:mem"
 import "core:strings"
 import "core:testing"
@@ -30,7 +30,7 @@ sheets_write_http :: proc(
 		peer.body_lens[index] = copy(peer.bodies[index][:], request.body)
 		peer.url_lens[index] = copy(peer.urls[index][:], request.url)
 	}
-	response := surf.Response{status = 200, allocator = peer.base}
+	response := surf.Response{status = .OK, allocator = peer.base}
 	response_body := string(`{"spreadsheetId":"fixture"}`)
 	response.body_storage = make([dynamic]u8, 0, len(response_body), peer.base)
 	append(&response.body_storage, ..transmute([]u8)response_body)
@@ -84,7 +84,7 @@ sheets_and_drive_reuse_owned_documents_without_live_providers :: proc(t: ^testin
 	fixture := Fixture {
 		t        = t,
 		response = `{"range":"Sheet1!A1","majorDimension":"ROWS","values":[["fixture"]]}`,
-		status   = 200,
+		status   = .OK,
 	}
 
 	previous := context.user_ptr

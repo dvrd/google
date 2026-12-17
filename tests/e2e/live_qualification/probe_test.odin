@@ -2,7 +2,9 @@ package main
 
 import q "controller"
 import google "shared:google"
-import surf "shared:surf"
+import "core:io"
+import "shared:async"
+import "shared:surf"
 import "core:encoding/json"
 import "core:mem"
 import "core:os"
@@ -32,7 +34,7 @@ Fixture :: struct {
 
 fixture_response :: proc(body: string, allocator: mem.Allocator) -> (surf.Response, surf.HTTP_Error) {
 	response := surf.Response {
-		status    = 200,
+		status    = .OK,
 		allocator = allocator,
 	}
 
@@ -59,7 +61,7 @@ fixture_execute :: proc(
 		fixture.tokens += 1
 
 		if fixture.expiry_refresh_fails && fixture.tokens == 2 {
-			return {}, {kind = .IO_Failed, write_effect = .Not_Sent}
+			return {}, {cause = io.Error.Unknown, write_effect = .Not_Sent}
 		}
 
 		return fixture_response(
@@ -109,7 +111,7 @@ fixture_execute :: proc(
 		fixture.cells = .Empty if strings.contains(string(request.body), `"values":[["",""]]`) else .Owned
 
 		if fixture.unknown_write {
-			return {}, {kind = .IO_Failed, write_effect = .Unknown}
+			return {}, {cause = io.Error.Unknown, write_effect = .Unknown}
 		}
 
 		if fixture.malformed_write {
@@ -124,7 +126,7 @@ fixture_execute :: proc(
 	}
 
 	if fixture.readback_failure && fixture.posts > 0 {
-		return {}, {kind = .IO_Failed, write_effect = .Not_Sent}
+		return {}, {cause = io.Error.Unknown, write_effect = .Not_Sent}
 	}
 
 	if fixture.posts > 0 {
@@ -326,7 +328,7 @@ native_guard_rejects_wrong_hosts_resources_methods_and_exhausted_budget :: proc(
 	defer context.user_ptr = previous
 	peer.requests = 24
 	_, error := guarded_execute({method = .POST, url = google.TOKEN_URL}, {}, context.allocator)
-	testing.expect(t, error.kind == .Invalid_Config && error.write_effect == .Not_Sent)
+	testing.expect(t, surf.error_cause(error) == async.General_Error.Invalid_Config && error.write_effect == .Not_Sent)
 }
 
 @(test)
@@ -369,15 +371,14 @@ successful_mutation_evidence_survives_range_content_and_cleanup_mismatch :: proc
 
 @(test)
 native_http_configuration_keeps_explicit_system_roots_until_client_cleanup :: proc(t: ^testing.T) {
-	roots: surf.Trust_Roots
-	defer surf.trust_roots_destroy(&roots)
-	loaded := surf.trust_roots_load_system(&roots)
+	roots: async.Cert_Pool
+	defer async.cert_pool_destroy(&roots)
 
-	if !testing.expect(t, loaded == .None && surf.trust_roots_count(&roots) > 0) {
+	if !testing.expect(t, trust_error(async.cert_pool_load_system(&roots)) == .None && roots.count > 0) {
 		return
 	}
 
-	count := surf.trust_roots_count(&roots)
+	count := roots.count
 	config := probe_http_config(&roots)
 	testing.expect(t, config.tls.roots == &roots)
 	client := google.Client {
@@ -385,13 +386,15 @@ native_http_configuration_keeps_explicit_system_roots_until_client_cleanup :: pr
 	}
 
 	google.client_clear(&client)
-	testing.expect_value(t, surf.trust_roots_count(&roots), count)
+	testing.expect_value(t, roots.count, count)
 }
 
 @(test)
 unloaded_roots_select_the_platform_and_trust_load_failure_is_typed_unsent :: proc(t: ^testing.T) {
 	testing.expect(t, probe_http_config(nil).tls.roots == nil)
 
+	testing.expect_value(t, trust_error(false, nil), Trust_Error.Invalid_Roots)
+	testing.expect_value(t, trust_error(false, async.TLS_General_Error.Limit_Exceeded), Trust_Error.Limit_Exceeded)
 	result := probe_trust_error(.Invalid_Roots)
 	testing.expect(t, !result.ok && result.reason == .Trust_Root_Error)
 	testing.expect_value(t, result.trust_kind, .Invalid_Roots)
@@ -441,7 +444,7 @@ controller_accepts_every_result_value_the_probe_can_print :: proc(t: ^testing.T)
 		append(&results, Result{schema = 1, provider_kind = kind})
 	}
 
-	for kind in surf.Trust_Roots_Error {
+	for kind in Trust_Error {
 		append(&results, Result{schema = 1, trust_kind = kind})
 	}
 

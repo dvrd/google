@@ -1,7 +1,7 @@
 package integration
 
 import google "shared:google"
-import surf "shared:surf"
+import "shared:surf"
 import "core:sync"
 import "core:testing"
 import "core:time"
@@ -38,7 +38,7 @@ request_observer_reports_each_authenticated_request_outcome :: proc(t: ^testing.
 	google.request_observer_set(request_observer_test_observe)
 	defer google.request_observer_set(nil)
 
-	peer := Drive_Fields_Peer{base = context.allocator, status = 200, body = "text"}
+	peer := Drive_Fields_Peer{base = context.allocator, status = .OK, body = "text"}
 	previous := context.user_ptr
 	context.user_ptr = &peer
 	defer context.user_ptr = previous
@@ -57,7 +57,7 @@ request_observer_reports_each_authenticated_request_outcome :: proc(t: ^testing.
 	testing.expect_value(t, error.kind, google.Error_Kind.None)
 	testing.expect_value(t, request_observer_record, Request_Observer_Record{calls = 1})
 
-	peer.status = 500
+	peer.status = .Internal_Server_Error
 	response, error = google.drive_file_export(&client, "file-1", "text/plain", 1000)
 	surf.response_destroy(&response)
 	testing.expect(t, error.kind != .None)

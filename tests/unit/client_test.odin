@@ -6,6 +6,7 @@ import "core:mem"
 import "core:testing"
 import "core:thread"
 import "core:time"
+import "shared:async"
 
 @(test)
 strict_json_rejects_ambiguous_and_unrepresentable_values :: proc(t: ^testing.T) {
@@ -92,14 +93,14 @@ google_hint_allocation_failure_preserves_primary_error :: proc(t: ^testing.T) {
 	client: google.Client
 	error := google.quota_response_error(
 		&client,
-		503,
+		.Service_Unavailable,
 		transmute([]u8)string(`{"error":{"message":"quota"}}`),
 		100,
 		time.tick_now(),
 	)
 	context.allocator = previous
 	testing.expect_value(t, error.kind, .API_Failed)
-	testing.expect_value(t, error.status, 503)
+	testing.expect_value(t, error.status, .Service_Unavailable)
 	testing.expect_value(t, error.retry_hint, .None)
 }
 
@@ -201,9 +202,9 @@ quota_client_gate_returns_the_shared_gate_and_tolerates_a_nil_client :: proc(t: 
 @(test)
 status_error_names_the_statuses_callers_branch_on :: proc(t: ^testing.T) {
 	cases := []struct {
-		status: int,
+		status: async.HTTP_Status,
 		kind:   google.Error_Kind,
-	} {{401, .Unauthorized}, {403, .Forbidden}, {429, .Rate_Limited}, {400, .API_Failed}, {404, .API_Failed}, {500, .API_Failed}, {503, .API_Failed}}
+	} {{.Unauthorized, .Unauthorized}, {.Forbidden, .Forbidden}, {.Too_Many_Requests, .Rate_Limited}, {.Bad_Request, .API_Failed}, {.Not_Found, .API_Failed}, {.Internal_Server_Error, .API_Failed}, {.Service_Unavailable, .API_Failed}}
 	for item in cases {
 		error := google.status_error(item.status)
 		testing.expect_value(t, error.kind, item.kind)

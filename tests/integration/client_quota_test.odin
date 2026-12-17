@@ -1,13 +1,14 @@
 package integration
 
 import google "shared:google"
-import surf "shared:surf"
+import "shared:async"
+import "shared:surf"
 import "core:mem"
 import "core:testing"
 
 Quota_Provider :: struct {
 	calls:   int,
-	status:  int,
+	status:  async.HTTP_Status,
 	body:    string,
 	failure: bool,
 }
@@ -23,7 +24,7 @@ quota_provider :: proc(
 	peer := cast(^Quota_Provider)context.user_ptr
 	peer.calls += 1
 	if peer.failure {
-		return {}, {kind = .IO_Failed, phase = .Read}
+		return {}, {cause = IO_FAILURE, phase = .Read}
 	}
 	response := surf.Response {
 		status    = peer.status,
@@ -38,7 +39,7 @@ quota_provider :: proc(
 @(test)
 google_provider_quota_and_transport_errors_never_replay_mutations :: proc(t: ^testing.T) {
 	peer := Quota_Provider {
-		status = 403,
+		status = .Forbidden,
 		body   = `{"error":{"message":"quota exceeded"}}`,
 	}
 
@@ -63,7 +64,7 @@ google_provider_quota_and_transport_errors_never_replay_mutations :: proc(t: ^te
 	)
 	testing.expect_value(t, peer.calls, 1)
 	testing.expect_value(t, error.kind, .Rate_Limited)
-	testing.expect_value(t, error.status, 403)
+	testing.expect_value(t, error.status, .Forbidden)
 	testing.expect_value(t, error.retry_hint, .Quota)
 	_, blocked := google.authenticated_request(
 		&client,
@@ -80,7 +81,7 @@ google_provider_quota_and_transport_errors_never_replay_mutations :: proc(t: ^te
 	)
 	testing.expect_value(t, failed.kind, .HTTP_Failed)
 	testing.expect_value(t, failed.http.phase, .Read)
-	testing.expect_value(t, failed.http.kind, .IO_Failed)
+	testing.expect_value(t, failed.http.cause, IO_FAILURE)
 	testing.expect_value(t, failed.retry_hint, .None)
 	testing.expect_value(t, peer.calls, 2)
 }
@@ -88,7 +89,7 @@ google_provider_quota_and_transport_errors_never_replay_mutations :: proc(t: ^te
 @(test)
 google_shared_quota_observations_preserve_targeted_admission_policy :: proc(t: ^testing.T) {
 	peer := Quota_Provider {
-		status = 403,
+		status = .Forbidden,
 		body   = `{"error":{"message":"quota exceeded"}}`,
 	}
 
@@ -112,7 +113,7 @@ google_shared_quota_observations_preserve_targeted_admission_policy :: proc(t: ^
 		100,
 	)
 	testing.expect_value(t, observed.kind, .Rate_Limited)
-	testing.expect_value(t, observed.status, 403)
+	testing.expect_value(t, observed.status, .Forbidden)
 	testing.expect_value(t, observed.retry_hint, .Quota)
 	testing.expect(t, gate.until_s >= 190 && gate.until_s <= 86590)
 	_, drive_allowed := google.authenticated_request(

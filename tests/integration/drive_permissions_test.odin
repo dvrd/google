@@ -1,7 +1,8 @@
 package integration
 
 import google "shared:google"
-import surf "shared:surf"
+import "shared:async"
+import "shared:surf"
 import "base:runtime"
 import "core:fmt"
 import "core:mem"
@@ -12,7 +13,7 @@ Permission_Peer :: struct {
 	base:   mem.Allocator,
 	body:   string,
 	calls:  int,
-	status: int,
+	status: async.HTTP_Status,
 	mode:   int,
 	valid:  bool,
 }
@@ -66,7 +67,7 @@ permission_http :: proc(
 google_permissions_require_bounded_valid_evidence :: proc(t: ^testing.T) {
 	peer := Permission_Peer {
 		base   = context.allocator,
-		status = 200,
+		status = .OK,
 		valid  = true,
 	}
 
@@ -108,7 +109,7 @@ google_permissions_require_bounded_valid_evidence :: proc(t: ^testing.T) {
 google_permission_mutation_is_one_post_and_pagination_is_finite :: proc(t: ^testing.T) {
 	peer := Permission_Peer {
 		base   = context.allocator,
-		status = 403,
+		status = .Forbidden,
 		body   = `{"error":{"message":"denied"}}`,
 		valid  = true,
 	}
@@ -126,7 +127,7 @@ google_permission_mutation_is_one_post_and_pagination_is_finite :: proc(t: ^test
 
 	testing.expect_value(t, google.drive_public_reader_create(&client, "file", 1000).kind, .Forbidden)
 	testing.expect_value(t, peer.calls, 1)
-	peer.status, peer.body, peer.calls = 200, `{"permissions":[],"nextPageToken":"loop"}`, 0
+	peer.status, peer.body, peer.calls = .OK, `{"permissions":[],"nextPageToken":"loop"}`, 0
 	_, repeated := google.drive_public_reader_present(&client, "file", 1000)
 	testing.expect_value(t, repeated.kind, .Invalid_Response)
 	testing.expect_value(t, peer.calls, 2)
@@ -177,7 +178,7 @@ permission_fault_case :: proc(t: ^testing.T, fail_at: int, paged := false) -> in
 
 	peer := Permission_Peer {
 		base   = base,
-		status = 200,
+		status = .OK,
 		valid  = true,
 		body   = `{"permissions":[]}`,
 	}
@@ -209,7 +210,7 @@ permission_fault_case :: proc(t: ^testing.T, fail_at: int, paged := false) -> in
 		testing.expect_value(t, error.kind, .None)
 	} else {
 		testing.expect_value(t, error.kind, .Allocation_Failed)
-		testing.expect_value(t, error.http.allocation, .Out_Of_Memory)
+		testing.expect_value(t, surf.error_cause(error.http), async.Error(mem.Allocator_Error.Out_Of_Memory))
 
 		if paged {
 			paged_effects := [13]surf.HTTP_Write_Effect{
@@ -235,9 +236,9 @@ permission_fault_case :: proc(t: ^testing.T, fail_at: int, paged := false) -> in
 		}
 
 		if error.http.write_effect == .Not_Sent {
-			testing.expect_value(t, error.status, 0)
+			testing.expect_value(t, error.status, .None)
 		} else {
-			testing.expect_value(t, error.status, 200)
+			testing.expect_value(t, error.status, .OK)
 		}
 	}
 
@@ -267,7 +268,7 @@ google_permission_allocation_failures_clean_every_prefix_and_preserve_phase :: p
 google_permission_count_body_token_and_post_success_bounds_are_enforced :: proc(t: ^testing.T) {
 	peer := Permission_Peer {
 		base   = context.allocator,
-		status = 200,
+		status = .OK,
 		valid  = true,
 	}
 

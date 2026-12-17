@@ -1,13 +1,15 @@
 package main
 
 import google "shared:google"
-import surf "shared:surf"
+import "shared:async"
+import "shared:surf"
 import "core:c"
 import "core:crypto"
 import "core:crypto/sha2"
 import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:strings"
 import p "core:sys/posix"
@@ -48,12 +50,20 @@ Cells :: enum {
 	Owned,
 	Foreign,
 }
+// Why the system's trust roots could not be used.
+Trust_Error :: enum {
+	None,
+	Invalid_State,
+	Allocation_Failed,
+	Limit_Exceeded,
+	Invalid_Roots,
+}
 Result :: struct {
 	schema:                    int,
 	ok:                        bool,
 	reason:                    Reason,
 	provider_kind:             google.Error_Kind,
-	trust_kind:                surf.Trust_Roots_Error,
+	trust_kind:                Trust_Error,
 	provider_status:           int,
 	write_effect:              surf.HTTP_Write_Effect,
 	cells:                     Cells,
@@ -166,12 +176,12 @@ result_provider :: proc(error: google.Error) -> Result {
 		schema = 1,
 		reason = .Provider_Error,
 		provider_kind = error.kind,
-		provider_status = error.status,
+		provider_status = int(error.status),
 		write_effect = error.http.write_effect,
 	}
 }
 
-probe_http_config :: proc(roots: ^surf.Trust_Roots) -> surf.Config {
+probe_http_config :: proc(roots: ^async.Cert_Pool) -> surf.Config {
 	config := surf.Config {
 		timeout       = 10 * time.Second,
 		setup_timeout = 5 * time.Second,
@@ -185,7 +195,24 @@ probe_http_config :: proc(roots: ^surf.Trust_Roots) -> surf.Config {
 	return config
 }
 
-probe_trust_error :: proc(error: surf.Trust_Roots_Error) -> Result {
+trust_error :: proc(added: bool, error: async.TLS_Error) -> Trust_Error {
+	if _, allocation := error.(mem.Allocator_Error); allocation {
+		return .Allocation_Failed
+	}
+
+	switch error {
+	case nil:
+		return .None if added else .Invalid_Roots
+	case async.TLS_General_Error.Invalid_State:
+		return .Invalid_State
+	case async.TLS_General_Error.Limit_Exceeded:
+		return .Limit_Exceeded
+	}
+
+	return .Invalid_Roots
+}
+
+probe_trust_error :: proc(error: Trust_Error) -> Result {
 	return {schema = 1, reason = .Trust_Root_Error, trust_kind = error, write_effect = .Not_Sent}
 }
 
@@ -288,18 +315,13 @@ probe_live :: proc(scope: Scope, action: Action, run_id, credential_sha256: stri
 	defer google.credentials_clear(&credentials)
 
 	deadline := time.tick_add(time.tick_now(), 90 * time.Second)
-	roots: surf.Trust_Roots
+	roots: async.Cert_Pool
 	// Client/TLS configurations borrow this stable pool. Register its destruction
 	// before Client so the later Client cleanup runs first on every return path.
-	defer surf.trust_roots_destroy(&roots)
-	loaded := surf.trust_roots_load_system(&roots)
+	defer async.cert_pool_destroy(&roots)
 
-	if loaded != .None {
-		return probe_trust_error(loaded)
-	}
-
-	if surf.trust_roots_count(&roots) == 0 {
-		return probe_trust_error(.Invalid_Roots)
+	if failure := trust_error(async.cert_pool_load_system(&roots)); failure != .None {
+		return probe_trust_error(failure)
 	}
 
 	peer := Probe_Context {
