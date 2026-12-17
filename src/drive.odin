@@ -1,9 +1,11 @@
 package google
 
-import network_client "shared:surf"
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem"
 import "core:strings"
+import "shared:async"
+import "shared:surf"
 
 DRIVE_SCOPE :: "https://www.googleapis.com/auth/drive"
 DRIVE_FILES_URL :: "https://www.googleapis.com/drive/v3/files"
@@ -56,7 +58,7 @@ drive_files_fetch :: proc(client: ^Client, url: string, now: i64, page_token: st
 		return {}, error
 	}
 
-	defer network_client.response_destroy(&response)
+	defer surf.response_destroy(&response)
 
 	if admitted := drive_files_admit(response.body); admitted.kind != .None {
 		return {}, admitted
@@ -131,7 +133,7 @@ drive_file_fields_valid :: proc(file_fields: string) -> bool {
 // Exports a Google-native file (Docs, Sheets, Slides, Drawings) as export_mime, a
 // lowercase media type such as "application/pdf". Owns the returned HTTP
 // response; Drive refuses exports above its own size limit.
-drive_file_export :: proc(client: ^Client, file_id, export_mime: string, now: i64) -> (network_client.Response, Error) {
+drive_file_export :: proc(client: ^Client, file_id, export_mime: string, now: i64) -> (surf.Response, Error) {
 	if !spreadsheet_id_valid(file_id) || !drive_export_mime_valid(export_mime) {
 		return {}, {kind = .Invalid_Request}
 	}
@@ -196,7 +198,7 @@ drive_file_get :: proc(client: ^Client, file_id: string, now: i64) -> (Document,
 }
 
 // Owns the returned HTTP response, including binary body; use response_destroy.
-drive_file_download :: proc(client: ^Client, file_id: string, now: i64) -> (network_client.Response, Error) {
+drive_file_download :: proc(client: ^Client, file_id: string, now: i64) -> (surf.Response, Error) {
 	if !spreadsheet_id_valid(file_id) {
 		return {}, {kind = .Invalid_Request}
 	}
@@ -281,7 +283,7 @@ drive_file_upload :: proc(
 		}
 		grown := fmt.aprintf("%s_", boundary)
 		if grown == "" {
-			return {}, google_allocation_error(.Not_Sent, 0)
+			return {}, google_allocation_error(.Not_Sent, .None)
 		}
 		delete(boundary)
 		boundary = grown
@@ -297,7 +299,7 @@ drive_file_upload :: proc(
 		boundary,
 	)
 	if body == "" {
-		return {}, google_allocation_error(.Not_Sent, 0)
+		return {}, google_allocation_error(.Not_Sent, .None)
 	}
 	defer delete(body)
 	content_type := fmt.aprintf("multipart/related; boundary=%s", boundary)
@@ -308,7 +310,7 @@ drive_file_upload :: proc(
 			method = .POST,
 			url = "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&" +
 			"supportsAllDrives=true&fields=id,name,webViewLink,appProperties",
-			headers = []network_client.Header{{"Content-Type", content_type}},
+			headers = []surf.Header{{"Content-Type", content_type}},
 			body = transmute([]u8)body,
 		},
 		now,
@@ -457,7 +459,7 @@ drive_lookup_step :: proc(
 		return true, {}, false, err
 	}
 
-	defer network_client.response_destroy(&response)
+	defer surf.response_destroy(&response)
 
 	if admitted := drive_files_admit(response.body); admitted.kind != .None {
 		return true, {}, false, admitted
@@ -736,7 +738,7 @@ drive_files_incomplete :: proc(walk: ^Json_Walk) -> Error {
 }
 // Google document conversion/OCR is asynchronous; an empty export is retried
 // by the durable auxiliary worker rather than uploading the image again.
-drive_document_export_text :: proc(client: ^Client, file_id: string, now: i64) -> (network_client.Response, Error) {
+drive_document_export_text :: proc(client: ^Client, file_id: string, now: i64) -> (surf.Response, Error) {
 	if !spreadsheet_id_valid(file_id) {
 		return {}, {kind = .Invalid_Request}
 	}
@@ -757,13 +759,12 @@ DRIVE_PERMISSION_BODY_MAX :: 65536
 
 // Provider parse/clone allocation failures preserve whether an HTTP response
 // was already received; this does not authorize any request replay.
-google_allocation_error :: proc(effect: network_client.HTTP_Write_Effect, status: int) -> Error {
+google_allocation_error :: proc(effect: surf.HTTP_Write_Effect, status: async.HTTP_Status) -> Error {
 	return {
 		kind = .Allocation_Failed,
 		status = status,
 		http = {
-			kind = .Allocation_Failed,
-			allocation = .Out_Of_Memory,
+			cause = async.Error(mem.Allocator_Error.Out_Of_Memory),
 			phase = .Read if effect == .Response_Received else .Admission,
 			write_effect = effect,
 			status = status,
@@ -890,7 +891,7 @@ drive_permission_url :: proc(file_id, token: string, create: bool) -> ([]u8, Err
 	storage, allocation_error := make([]u8, len(DRIVE_FILES_URL) + 1 + len(file_id) + len(suffix) + encoded_size)
 
 	if allocation_error != nil {
-		return nil, google_allocation_error(.Not_Sent, 0)
+		return nil, google_allocation_error(.Not_Sent, .None)
 	}
 
 	at := copy(storage, DRIVE_FILES_URL)
@@ -911,15 +912,15 @@ drive_permission_request :: proc(
 	create: bool,
 ) -> (
 	Document,
-	int,
+	async.HTTP_Status,
 	Error,
 ) {
 	url, url_error := drive_permission_url(file_id, token, create)
 	if url_error.kind != .None {
-		return {}, 0, url_error
+		return {}, .None, url_error
 	}
 	defer delete(url)
-	request := network_client.Request {
+	request := surf.Request {
 		method = .GET,
 		url    = string(url),
 	}
@@ -930,9 +931,9 @@ drive_permission_request :: proc(
 	}
 	response, error := authenticated_request(client, request, now)
 	if error.kind != .None {
-		return {}, 0, error
+		return {}, .None, error
 	}
-	defer network_client.response_destroy(&response)
+	defer surf.response_destroy(&response)
 	if !quota_error_depth_valid(response.body) {
 		return {}, response.status, {kind = .Invalid_Response, status = response.status}
 	}
@@ -1030,7 +1031,7 @@ drive_list_url :: proc(query, token: string, suffix := DRIVE_LIST_DEFAULT_SUFFIX
 	storage, allocation_error := make([]u8, size)
 
 	if allocation_error != nil {
-		return nil, google_allocation_error(.Not_Sent, 0)
+		return nil, google_allocation_error(.Not_Sent, .None)
 	}
 
 	at := copy(storage, prefix)

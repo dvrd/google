@@ -2,7 +2,7 @@ package integration
 
 import "../support"
 import google "shared:google"
-import surf "shared:surf"
+import "shared:surf"
 import "core:fmt"
 import "core:mem"
 import "core:strings"
@@ -45,7 +45,7 @@ drive_mutation_http :: proc(
 	if request.method == .GET {
 		response_body = "hello"
 	}
-	response := surf.Response{status = 200, allocator = peer.base}
+	response := surf.Response{status = .OK, allocator = peer.base}
 	response.body_storage = make([dynamic]u8, 0, len(response_body), peer.base)
 	append(&response.body_storage, ..transmute([]u8)response_body)
 	response.body = response.body_storage[:]
@@ -70,7 +70,7 @@ drive_list_rejects_an_oversized_page_before_building_its_tree :: proc(t: ^testin
 	fixture := Fixture {
 		t        = t,
 		response = body,
-		status   = 200,
+		status   = .OK,
 	}
 	previous := context.user_ptr
 	context.user_ptr = &fixture
@@ -157,7 +157,7 @@ lookup_http :: proc(
 	}
 
 	response := surf.Response {
-		status    = 200,
+		status    = .OK,
 		allocator = allocator,
 	}
 	response.body_storage = make([dynamic]u8, 0, len(body), allocator)
@@ -213,7 +213,7 @@ drive_operation_lookup_discards_pages_and_reports_its_limits :: proc(t: ^testing
 
 @(test)
 drive_files_list_fields_selects_page_size_and_fields :: proc(t: ^testing.T) {
-	peer := Drive_Fields_Peer{base = context.allocator, status = 200, body = `{"files":[]}`}
+	peer := Drive_Fields_Peer{base = context.allocator, status = .OK, body = `{"files":[]}`}
 	previous := context.user_ptr
 	context.user_ptr = &peer
 	defer context.user_ptr = previous
@@ -259,7 +259,7 @@ drive_files_list_fields_selects_page_size_and_fields :: proc(t: ^testing.T) {
 
 @(test)
 drive_file_export_encodes_the_media_type_and_rejects_others :: proc(t: ^testing.T) {
-	peer := Drive_Fields_Peer{base = context.allocator, status = 200, body = "%PDF"}
+	peer := Drive_Fields_Peer{base = context.allocator, status = .OK, body = "%PDF"}
 	previous := context.user_ptr
 	context.user_ptr = &peer
 	defer context.user_ptr = previous
@@ -429,7 +429,7 @@ drive_upload_http :: proc(
 	peer.method = request.method
 	peer.url_n = copy(peer.url[:], request.url)
 	peer.body_n = copy(peer.body[:], string(request.body))
-	response := surf.Response{status = 200, allocator = peer.base}
+	response := surf.Response{status = .OK, allocator = peer.base}
 	response.body_storage = make([dynamic]u8, 0, len(`{"id":"file-1"}`), peer.base)
 	append(&response.body_storage, ..transmute([]u8)string(`{"id":"file-1"}`))
 	response.body = response.body_storage[:]

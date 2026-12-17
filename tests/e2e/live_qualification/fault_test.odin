@@ -1,7 +1,8 @@
 package main
 
 import google "shared:google"
-import surf "shared:surf"
+import "shared:async"
+import "shared:surf"
 import "core:encoding/json"
 import "core:mem"
 import "core:strings"
@@ -11,7 +12,8 @@ import "core:time"
 // Deterministic API faults, not actual provider denial/quota/expiry evidence.
 Google_Fault :: struct {
 	t:                             ^testing.T,
-	status, tokens, reads, writes: int,
+	status:                async.HTTP_Status,
+	tokens, reads, writes: int,
 }
 google_fault_execute :: proc(
 	request: surf.Request,
@@ -70,7 +72,7 @@ google_fault_probe :: proc(fault: ^Google_Fault, action: Action) -> Result {
 	defer google.client_clear(&client)
 	result := probe(&client, TEST_SCOPE, action, TEST_RUN, 1700000000)
 
-	if fault.status == 401 {
+	if fault.status == .Unauthorized {
 		testing.expect_value(fault.t, client.access_token, "")
 	}
 
@@ -80,9 +82,9 @@ google_fault_probe :: proc(fault: ^Google_Fault, action: Action) -> Result {
 @(test)
 google_qualification_faults_stop_before_mutation_without_hidden_retry_or_raw_errors :: proc(t: ^testing.T) {
 	for fixture in ([]struct {
-			status: int,
+			status: async.HTTP_Status,
 			kind:   google.Error_Kind,
-		}{{401, .Unauthorized}, {403, .Forbidden}, {429, .Rate_Limited}, {503, .API_Failed}}) {
+		}{{.Unauthorized, .Unauthorized}, {.Forbidden, .Forbidden}, {.Too_Many_Requests, .Rate_Limited}, {.Service_Unavailable, .API_Failed}}) {
 		for action in ([]Action{.Read, .Write, .Cleanup}) {
 			fault := Google_Fault {
 				t      = t,
@@ -92,7 +94,7 @@ google_qualification_faults_stop_before_mutation_without_hidden_retry_or_raw_err
 			result := google_fault_probe(&fault, action)
 			testing.expect(t, !result.ok && result.reason == .Provider_Error)
 			testing.expect_value(t, result.provider_kind, fixture.kind)
-			testing.expect_value(t, result.provider_status, fixture.status)
+			testing.expect_value(t, result.provider_status, int(fixture.status))
 			testing.expect_value(t, result.cells, .Unverified)
 			testing.expect_value(t, fault.tokens, 1)
 			testing.expect_value(t, fault.reads, 1)

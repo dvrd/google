@@ -4,16 +4,16 @@
     {
       "name": "async",
       "source": "https://github.com/dvrd/async.git",
-      "tag": "v0.12.0",
-      "commit": "59ac0cd6362dd7fe242c316e76bd699df8fe0453",
-      "hash": "e6ffbff57e6c9090833973db0b2fa7ccc792fc276b77b9cc26fba166c18cdd80"
+      "tag": "v0.16.0",
+      "commit": "4bbdff8b5dd78043c86c63a8686aeb7abfe8d6ef",
+      "hash": "b5a119ce3695d49e3606ae5397f16c4880b39e64ec57030531b8aea1c58842e5"
     },
     {
       "name": "surf",
       "source": "https://github.com/dvrd/surf.git",
-      "tag": "v0.6.3",
-      "commit": "d38d8c162da95742526b9bd3121a34329e819b6b",
-      "hash": "f43b15b50b2bfaf7b72bec20ea7d87f9f0e80fc75cf2c345607e3b50debc5800"
+      "tag": "v0.10.0",
+      "commit": "7b758d812f2b99b02348a4acb047f6faec3ef883",
+      "hash": "a970f6e01709c4530f96b66483cbd8c704fa376dc8132724d783cb2d8e1b1d6b"
     }
   ]
 }

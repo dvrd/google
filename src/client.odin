@@ -1,7 +1,7 @@
 package google
 
-import async "shared:async"
-import network_client "shared:surf"
+import "shared:async"
+import "shared:surf"
 import "base:runtime"
 import "core:crypto"
 import "core:encoding/json"
@@ -40,20 +40,21 @@ Error_Kind :: enum {
 Error :: struct {
 	retry_hint: Retry_Hint,
 	kind:       Error_Kind,
-	status:     int,
-	http:       network_client.HTTP_Error,
+	// .None (0) when no response arrived.
+	status:     async.HTTP_Status,
+	http:       surf.HTTP_Error,
 	io:         os.Error,
 }
 
-// The callback owns its response exactly as network_client.execute does. It is useful
+// The callback owns its response exactly as surf.execute does. It is useful
 // for offline tests; production defaults to the native HTTP/TLS implementation.
 HTTP_Execute :: proc(
-	request: network_client.Request,
-	config: network_client.Config,
+	request: surf.Request,
+	config: surf.Config,
 	allocator: mem.Allocator,
 ) -> (
-	network_client.Response,
-	network_client.HTTP_Error,
+	surf.Response,
+	surf.HTTP_Error,
 )
 
 // Optional process-wide observer of Google API requests for application
@@ -84,7 +85,7 @@ Client :: struct {
 	// Selects blocked admissions; any Google quota observation advances this gate.
 	quota_target:    Quota_Target,
 	credentials:     ^Credentials,
-	http_config:     network_client.Config,
+	http_config:     surf.Config,
 	execute:         HTTP_Execute,
 	// Owned cache. Serialize every client operation and clear this before
 	// changing credentials. access_token's borrow ends at the next successful
@@ -149,21 +150,21 @@ access_token :: proc(client: ^Client, now: i64) -> (string, Error) {
 		{
 			method = .POST,
 			url = TOKEN_URL,
-			headers = []network_client.Header{{"Content-Type", "application/x-www-form-urlencoded"}},
+			headers = []surf.Header{{"Content-Type", "application/x-www-form-urlencoded"}},
 			body = transmute([]u8)body,
 		},
 	)
 
-	if he.kind != .None {
+	if he.cause != nil {
 		return "", {kind = .HTTP_Failed, http = he}
 	}
 
 	defer {
 		crypto.zero_explicit(raw_data(response.body), len(response.body))
-		network_client.response_destroy(&response)
+		surf.response_destroy(&response)
 	}
 
-	if response.status != 200 {
+	if response.status != .OK {
 		return "", status_error(response.status)
 	}
 
@@ -278,7 +279,7 @@ access_token_store :: proc(client: ^Client, now: i64, data: []u8) -> (string, Er
 // Writes are not replayed, including 401, cancellation, transport failure,
 // a transient hint, and an unknown write effect. Reconcile an ambiguous
 // mutation before any caller-chosen retry.
-authenticated_request :: proc(client: ^Client, request: network_client.Request, now: i64) -> (network_client.Response, Error) {
+authenticated_request :: proc(client: ^Client, request: surf.Request, now: i64) -> (surf.Response, Error) {
 	if error := quota_request_check(client, request.url, now); error.kind != .None {
 		return {}, error
 	}
@@ -337,7 +338,7 @@ authenticated_request :: proc(client: ^Client, request: network_client.Request, 
 	authorization, allocation_error := make([]u8, 7 + len(token))
 
 	if allocation_error != nil {
-		return {}, google_allocation_error(.Not_Sent, 0)
+		return {}, google_allocation_error(.Not_Sent, .None)
 	}
 
 	defer {
@@ -347,10 +348,10 @@ authenticated_request :: proc(client: ^Client, request: network_client.Request, 
 
 	copy(authorization[:7], "Bearer ")
 	copy(authorization[7:], token)
-	headers, headers_error := make([]network_client.Header, len(request.headers) + 1)
+	headers, headers_error := make([]surf.Header, len(request.headers) + 1)
 
 	if headers_error != nil {
-		return {}, google_allocation_error(.Not_Sent, 0)
+		return {}, google_allocation_error(.Not_Sent, .None)
 	}
 
 	defer delete(headers)
@@ -363,18 +364,18 @@ authenticated_request :: proc(client: ^Client, request: network_client.Request, 
 
 	response, he := client_http(client, authenticated)
 
-	if he.kind != .None {
+	if he.cause != nil {
 		return {}, {kind = .HTTP_Failed, http = he}
 	}
 
-	if response.status < 200 || response.status >= 300 {
+	if int(response.status) < 200 || int(response.status) >= 300 {
 		err := quota_response_error(client, response.status, response.body, now, started)
 
-		if response.status == 401 {
+		if response.status == .Unauthorized {
 			client_token_clear(client)
 		}
 
-		network_client.response_destroy(&response)
+		surf.response_destroy(&response)
 		return {}, err
 	}
 
@@ -383,7 +384,7 @@ authenticated_request :: proc(client: ^Client, request: network_client.Request, 
 	return response, {}
 }
 
-client_http :: proc(client: ^Client, request: network_client.Request) -> (network_client.Response, network_client.HTTP_Error) {
+client_http :: proc(client: ^Client, request: surf.Request) -> (surf.Response, surf.HTTP_Error) {
 	config := client.http_config
 	// Never forward credentials or bearer tokens through a redirect.
 	config.max_redirects, config.allow_http = 0, false
@@ -392,18 +393,18 @@ client_http :: proc(client: ^Client, request: network_client.Request) -> (networ
 		return client.execute(request, config, context.allocator)
 	}
 
-	return network_client.execute(request, config)
+	return surf.execute(request, config)
 }
 
-status_error :: proc(status: int) -> Error {
+status_error :: proc(status: async.HTTP_Status) -> Error {
 	kind: Error_Kind = .API_Failed
 
-	switch status {
-	case 401:
+	#partial switch status {
+	case .Unauthorized:
 		kind = .Unauthorized
-	case 403:
+	case .Forbidden:
 		kind = .Forbidden
-	case 429:
+	case .Too_Many_Requests:
 		kind = .Rate_Limited
 	}
 
@@ -643,13 +644,13 @@ quota_request_check :: proc(client: ^Client, url: string, now: i64) -> Error {
 	applies := client.quota_target == .All || strings.has_prefix(url, SHEETS_URL)
 
 	if applies && now < gate.until_s {
-		return {kind = .Rate_Limited, status = 429}
+		return {kind = .Rate_Limited, status = .Too_Many_Requests}
 	}
 
 	return {}
 }
 
-quota_response_error :: proc(client: ^Client, status: int, body: []u8, now: i64, started: time.Tick) -> Error {
+quota_response_error :: proc(client: ^Client, status: async.HTTP_Status, body: []u8, now: i64, started: time.Tick) -> Error {
 	error := status_error(status)
 	error.retry_hint = retry_response_hint(body)
 	gate := client.quota_gate if client != nil else nil
