@@ -1,6 +1,6 @@
 # Developing google
 
-Install go-task. Build `dvrd/Odin` at the commit in `ODIN_COMMIT` (`f250804a2643103d164cbac6e2ff02eed2ab4123`) and pass it as `ODIN`. Put the `src` trees of the pinned `async` and `surf` releases on `WEBTOOLS_SHARED` (default `~/dev/oss/Odin/shared`) as directories named `async` and `surf`.
+Install go-task. Build `dvrd/Odin` at the commit in `ODIN_COMMIT` (`5c4965fa28270ac8e0d51e778062da5c707baa17`) and pass it as `ODIN`. Put the `src` trees of the pinned `async` and `surf` releases on `WEBTOOLS_SHARED` (default `~/dev/oss/Odin/shared`) as directories named `async` and `surf`.
 
 `task check` is the gate. It runs `build`, `test:tasks`, `test`, `consumer`, and `qualify:cli`. `task version` prints the current version, the pending commits, and the version a release would publish. `task qualify --live` is the only command that calls Google. It is not part of `task check`.
 

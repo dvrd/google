@@ -6,8 +6,8 @@ Odin client for Google Drive and Sheets. The package is `google`. The import pat
 
 Pin these beside it on the same shared collection:
 
-- `async` v0.16.0 (`4bbdff8b5dd78043c86c63a8686aeb7abfe8d6ef`)
-- `surf` v0.10.0 (`7b758d812f2b99b02348a4acb047f6faec3ef883`)
+- `async` v0.18.0 (`d73f7b783a1f95622c972c6179093ac9a8953396`)
+- `surf` v0.10.1 (`94f943ccd6bc88709a54c204b9d0fe384bc59d28`)
 
 The library imports `shared:async` and `shared:surf`.
 
